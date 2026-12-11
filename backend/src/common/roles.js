@@ -31,6 +31,7 @@ export const PERMISSIONS = Object.freeze({
   NFC_MANAGE: 'nfc.manage',
   CONTENT_MODERATE: 'content.moderate',
   REPORTS_MANAGE: 'reports.manage',
+  SUPPORT_MANAGE: 'support.manage', // the customer support ticket inbox
   ANNOUNCEMENTS_SEND: 'announcements.send',
   ANALYTICS_READ: 'analytics.read',
   AUDIT_READ: 'audit.read',
@@ -49,6 +50,7 @@ const ROLE_PERMISSIONS = {
     P.ORDERS_READ,
     P.CONTENT_MODERATE,
     P.REPORTS_MANAGE,
+    P.SUPPORT_MANAGE,
     P.ANALYTICS_READ,
   ],
   [ROLES.ADMIN]: Object.values(P).filter((p) => p !== P.TENANTS_MANAGE),

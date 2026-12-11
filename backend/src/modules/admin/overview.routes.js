@@ -14,6 +14,8 @@ import { Booking } from '../bookings/booking.model.js';
 import { CareLog, CommunityDog } from '../community-dogs/community-dog.model.js';
 import { Pet } from '../pets/pet.model.js';
 import { Report } from '../reports/report.model.js';
+import { ReturnRequest } from '../shop/aftercare.model.js';
+import { ShopOrder } from '../shop/shop.model.js';
 import { User } from '../users/user.model.js';
 import { Vendor, licenseStatus } from '../vendors/vendor.model.js';
 import { withTargets } from './moderation.routes.js';
@@ -50,6 +52,7 @@ router.get(
       providersVerified, providersPendingKyc, providersNew,
       bookedToday, inProgress, completedToday,
       reportsOpen, reportsHigh, reportsNew, adoptionAudits,
+      shopOrdersPlaced, shopReturnsRequested,
     ] = await Promise.all([
       User.countDocuments(parents),
       User.countDocuments({ ...parents, createdAt: { $gte: since } }),
@@ -70,6 +73,9 @@ router.get(
       Report.countDocuments({ status: 'open', severity: 'high' }),
       Report.countDocuments({ createdAt: { $gte: since } }),
       AdoptionApplication.countDocuments({ status: 'approved', 'compliance.status': { $ne: 'certified' } }),
+      // Unpaid online orders and wholly cancelled ones are not counted, as in /analytics.
+      ShopOrder.countDocuments({ createdAt: { $gte: today, $lt: tomorrow }, status: { $nin: ['pending_payment', 'cancelled'] } }),
+      ReturnRequest.countDocuments({ createdAt: { $gte: today, $lt: tomorrow } }),
     ]);
 
     res.json({
@@ -83,6 +89,8 @@ router.get(
       bookingsToday: { scheduled: bookedToday, inProgress, completed: completedToday },
       safety: { open: reportsOpen, high: reportsHigh, new: reportsNew },
       adoption: { awaitingSignOff: adoptionAudits },
+      shopOrdersToday: { placed: shopOrdersPlaced },
+      shopReturnsToday: { requested: shopReturnsRequested },
     });
   },
 );

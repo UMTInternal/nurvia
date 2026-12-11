@@ -1,4 +1,4 @@
-import { Bell, Boxes, CalendarDays, CalendarHeart, CalendarOff, ChartColumn, CreditCard, FileBadge, ListTodo, Heart, LayoutDashboard, LogOut, Moon, Package, Scissors, ShoppingBag, Star, Store, Sun, SunMoon, Undo2, Wallet } from 'lucide-react';
+import { Bell, Boxes, CalendarDays, CalendarHeart, CalendarOff, ChartColumn, ChevronRight, CreditCard, FileBadge, ListTodo, Heart, LayoutDashboard, LogOut, Menu, Moon, Package, PanelLeftClose, PanelLeftOpen, Scissors, Search, ShoppingBag, Star, Store, Sun, SunMoon, Undo2, Wallet, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { api } from './api.js';
@@ -86,10 +86,12 @@ function useTheme() {
   return [theme, next];
 }
 
-function Sidebar() {
+function Sidebar({ open, onClose }) {
   const { session, signOut, refreshVendor } = useSession();
   const { pathname } = useLocation();
   const [theme, nextTheme] = useTheme();
+  const [filter, setFilter] = useState('');
+  const [collapsedSections, setCollapsedSections] = useState(() => ({}));
   // Refreshed on navigation so badges drop as soon as a request is handled.
   const tick = useTick(60_000);
   const { data: counts } = useApi('/vendors/me/badges', { _: `${pathname}:${tick}` });
@@ -103,6 +105,26 @@ function Sidebar() {
   const [, themeLabel, ThemeIcon] = THEMES.find(([k]) => k === theme);
   const { vendor, user } = session;
 
+  const q = filter.trim().toLowerCase();
+  const groups = [];
+  for (const n of NAV) {
+    if (n.section) {
+      groups.push({ section: n.section, items: [] });
+    } else if (groups.length) {
+      groups[groups.length - 1].items.push(n);
+    }
+  }
+  const visibleGroups = groups
+    .map((g) => ({
+      ...g,
+      items: q ? g.items.filter((i) => i.label.toLowerCase().includes(q) || g.section.toLowerCase().includes(q)) : g.items,
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const toggleSection = (section) => {
+    setCollapsedSections((prev) => ({ ...prev, [section]: !prev[section] }));
+  };
+
   return (
     <nav className="sidebar" aria-label="Main">
       <div className="brand">
@@ -111,22 +133,62 @@ function Sidebar() {
           <div className="brand-name">nurvia</div>
           <div className="brand-sub">Partner panel</div>
         </div>
+        <button className="side-btn nav-close" onClick={onClose} aria-label="Close navigation menu">
+          <X size={18} />
+        </button>
       </div>
-      {NAV.map((n) =>
-        n.section ? (
-          <div key={n.section} className="nav-section">
-            {n.section}
+      <div className="drawer-search">
+        <Search size={14} aria-hidden="true" />
+        <input
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter menu…"
+          aria-label="Filter navigation menu"
+        />
+        {filter && (
+          <button className="drawer-clear" onClick={() => setFilter('')} aria-label="Clear filter">
+            <X size={13} />
+          </button>
+        )}
+      </div>
+      {visibleGroups.map((g) => {
+        const hasActive = g.items.some((i) => (i.to === '/' ? pathname === '/' : pathname.startsWith(i.to)));
+        const isCollapsed = !q && !hasActive && !!collapsedSections[g.section];
+        return (
+          <div key={g.section} className="nav-group">
+            <button
+              type="button"
+              className="nav-section nav-section-btn"
+              onClick={() => toggleSection(g.section)}
+              aria-expanded={!isCollapsed}
+            >
+              <span>{g.section}</span>
+              <ChevronRight size={13} className={`nav-chevron ${isCollapsed ? '' : 'open'}`} />
+            </button>
+            {!isCollapsed &&
+              g.items.map((n) => (
+                <NavLink
+                  key={n.to}
+                  to={n.to}
+                  end={n.to === '/'}
+                  className="nav-link"
+                  style={{ '--nav-tone': n.tone }}
+                  onClick={() => {
+                    if (window.innerWidth <= 960) onClose?.();
+                  }}
+                >
+                  <span className="nav-ico">
+                    <n.icon size={17} strokeWidth={1.9} />
+                  </span>
+                  {n.label}
+                  {counts && n.count?.(counts) ? <span className="count">{n.count(counts)}</span> : null}
+                </NavLink>
+              ))}
           </div>
-        ) : (
-          <NavLink key={n.to} to={n.to} end={n.to === '/'} className="nav-link" style={{ '--nav-tone': n.tone }}>
-            <span className="nav-ico">
-              <n.icon size={17} strokeWidth={1.9} />
-            </span>
-            {n.label}
-            {counts && n.count?.(counts) ? <span className="count">{n.count(counts)}</span> : null}
-          </NavLink>
-        ),
-      )}
+        );
+      })}
+      {!visibleGroups.length && <div className="small muted" style={{ padding: '12px' }}>No matching sections</div>}
       <div className="sidebar-foot">
         <div className="me">
           <span className="me-avatar">{vendor.businessName.slice(0, 1).toUpperCase()}</span>
@@ -220,6 +282,47 @@ function Notifications() {
 
 export default function App() {
   const { session } = useSession();
+  const { pathname } = useLocation();
+  const [navOpen, setNavOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem('nurvia.vendor.navOpen');
+      if (saved === 'false') return false;
+    } catch {
+      /* storage unavailable */
+    }
+    return typeof window !== 'undefined' ? window.innerWidth > 960 : true;
+  });
+
+  const toggleNav = () => {
+    setNavOpen((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined' && window.innerWidth > 960) {
+        try {
+          localStorage.setItem('nurvia.vendor.navOpen', String(next));
+        } catch {
+          /* ignore */
+        }
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+      setNavOpen(false);
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && typeof window !== 'undefined' && window.innerWidth <= 960 && navOpen) {
+        setNavOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navOpen]);
+
   if (session === undefined) {
     return (
       <div className="login">
@@ -231,13 +334,26 @@ export default function App() {
   if (!session.vendor) return <Onboarding />;
 
   return (
-    <div className="shell">
-      <Sidebar />
+    <div className={`shell ${navOpen ? 'nav-open' : 'nav-collapsed'}`}>
+      {navOpen && <div className="drawer-backdrop" onClick={() => setNavOpen(false)} aria-hidden="true" />}
+      <Sidebar open={navOpen} onClose={() => setNavOpen(false)} />
       <main className="main">
         <header className="topbar vp-topbar">
-          <div>
-            <div className="eyebrow">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' })}</div>
-            <div className="vp-biz">{session.vendor.businessName}</div>
+          <div className="row" style={{ gap: 12 }}>
+            <button
+              className="tb-icon tb-menu-toggle"
+              onClick={toggleNav}
+              aria-expanded={navOpen}
+              aria-label={navOpen ? 'Collapse navigation drawer' : 'Open navigation drawer'}
+              title={navOpen ? 'Collapse navigation drawer' : 'Open navigation drawer'}
+            >
+              {navOpen ? <PanelLeftClose size={18} /> : <span className="tb-menu-mobile"><Menu size={18} /></span>}
+              {!navOpen && <span className="tb-menu-desktop"><PanelLeftOpen size={18} /></span>}
+            </button>
+            <div>
+              <div className="eyebrow">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' })}</div>
+              <div className="vp-biz">{session.vendor.businessName}</div>
+            </div>
           </div>
           <div className="row" style={{ gap: 12, marginLeft: 'auto' }}>
             <span className={`tb-status ${session.vendor.status === 'active' ? '' : 'down'}`}>

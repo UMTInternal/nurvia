@@ -5,11 +5,13 @@ import { badRequest, tooMany, unavailable } from '../common/errors.js';
 //   console: logs the code (development); the API also returns it as devCode.
 //   twilio:  Twilio Verify sends phone codes by SMS, WhatsApp or a voice call, and checks them.
 //            Twilio generates the code, which keeps Indian SMS within its DLT-registered templates.
-// Email codes are not sent by Twilio Verify yet; they are logged as with the console provider.
+// No email provider is integrated yet: email codes are only logged, as with the console provider,
+// and refused in production, where they would never arrive and would put live codes in the logs.
 export const providerChecksCode = (channel) => env.otp.provider === 'twilio' && channel !== 'email';
 
 export async function deliverOtp({ channel, target, code, appHash }) {
   if (providerChecksCode(channel)) return startTwilioVerification({ channel, target, appHash });
+  if (channel === 'email' && env.isProd) throw unavailable('Email codes cannot be sent yet');
   if (env.otp.provider !== 'console' && channel !== 'email') throw unavailable(`OTP provider "${env.otp.provider}" is not configured`);
   if (env.nodeEnv !== 'test') console.info(`[otp:${channel}] ${target}\n${buildOtpMessage({ channel, code, appHash })}`);
 }

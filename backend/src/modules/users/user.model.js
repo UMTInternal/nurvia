@@ -4,6 +4,9 @@ import { addressSchema, pointSchema } from '../../common/schemas.js';
 import { tenantPlugin } from '../../common/tenancy.js';
 import { TOPIC_KEYS } from '../notifications/topics.js';
 
+export const THEME_MODES = ['light', 'dark', 'system'];
+export const COLOR_THEMES = ['forest', 'ocean', 'violet', 'rose', 'amber'];
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, trim: true, maxlength: 120 },
@@ -39,6 +42,9 @@ const userSchema = new mongoose.Schema(
       // Vaccination alerts and care advice on WhatsApp: opt-in, with the time consent was given.
       whatsapp: { type: Boolean, default: false },
       whatsappConsentAt: Date,
+      theme: { type: String, enum: THEME_MODES, default: 'system' },
+      colorTheme: { type: String, enum: COLOR_THEMES, default: 'forest' },
+      welfareMode: { type: Boolean, default: false },
       // Push per topic (see notifications/topics.js); a missing topic counts as on.
       topics: Object.fromEntries(TOPIC_KEYS.map((key) => [key, { type: Boolean, default: true }])),
     },

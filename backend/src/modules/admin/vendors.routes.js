@@ -118,7 +118,7 @@ const categoryBody = {
   kind: z.enum(['vendor', 'service', 'product']),
   name: z.string().trim().min(1).max(80),
   slug: z.string().trim().regex(/^[a-z0-9-]+$/),
-  parent: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  parent: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
   icon: z.string().max(200).optional(),
   sortOrder: z.number().int().optional(),
   active: z.boolean().optional(),
@@ -130,12 +130,17 @@ const categoryBody = {
 const MAX_CATEGORY_DEPTH = 3;
 async function checkParent(kind, parentId, selfId) {
   if (!parentId) return;
+  if (selfId && String(parentId) === String(selfId)) throw badRequest('A category cannot sit under itself');
   let depth = 1;
   let current = await Category.findById(parentId).select('kind parent').lean();
   if (!current) throw badRequest('Unknown parent category');
   if (current.kind !== kind) throw badRequest('A category can only sit under a category of the same kind');
+  const seen = new Set();
   while (current) {
-    if (selfId && String(current._id) === String(selfId)) throw badRequest('A category cannot sit under itself');
+    const id = String(current._id);
+    if (selfId && id === String(selfId)) throw badRequest('A category cannot sit under itself');
+    if (seen.has(id)) throw badRequest('Category hierarchy contains a cycle');
+    seen.add(id);
     depth++;
     current = current.parent ? await Category.findById(current.parent).select('parent').lean() : null;
   }
@@ -156,7 +161,11 @@ router.get('/categories', requirePermission(PERMISSIONS.VENDORS_READ), validate(
 
 router.post('/categories', requirePermission(PERMISSIONS.CATEGORIES_MANAGE), validate({ body: categoryBody }), async (req, res) => {
   await checkParent(req.valid.body.kind, req.valid.body.parent);
-  const category = await Category.create({ ...req.valid.body, returnWindowDays: req.valid.body.returnWindowDays ?? undefined });
+  const category = await Category.create({
+    ...req.valid.body,
+    parent: req.valid.body.parent ?? undefined,
+    returnWindowDays: req.valid.body.returnWindowDays ?? undefined,
+  });
   await audit(req, 'category.create', { type: 'category', id: category._id });
   res.status(201).json(category);
 });
@@ -169,8 +178,17 @@ router.patch(
     const existing = await Category.findById(req.valid.params.id).select('kind').lean();
     if (!existing) throw notFound('Category');
     await checkParent(existing.kind, req.valid.body.parent, existing._id);
-    const { returnWindowDays, ...rest } = req.valid.body;
-    const update = { ...rest, ...(returnWindowDays !== undefined && (returnWindowDays === null ? { $unset: { returnWindowDays: 1 } } : { returnWindowDays })) };
+    const { parent, returnWindowDays, ...rest } = req.valid.body;
+    const unset = {
+      ...(parent === null && { parent: 1 }),
+      ...(returnWindowDays === null && { returnWindowDays: 1 }),
+    };
+    const update = {
+      ...rest,
+      ...(parent && { parent }),
+      ...(returnWindowDays !== undefined && returnWindowDays !== null && { returnWindowDays }),
+      ...(Object.keys(unset).length && { $unset: unset }),
+    };
     const category = await Category.findByIdAndUpdate(req.valid.params.id, update, { new: true, runValidators: true });
     if (!category) throw notFound('Category');
     await audit(req, 'category.update', { type: 'category', id: category._id }, { meta: req.valid.body });

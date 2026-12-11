@@ -11,7 +11,7 @@ import { attachmentsFor } from '../files/file.routes.js';
 import { registerDevice } from '../notifications/notify.js';
 import { citySummary, getPlatform, matchCity, resolveCity } from '../platform/platform.service.js';
 import { Vendor } from '../vendors/vendor.model.js';
-import { User } from './user.model.js';
+import { COLOR_THEMES, THEME_MODES, User } from './user.model.js';
 
 const router = Router();
 router.use(authenticate);
@@ -65,6 +65,9 @@ router.patch(
           notifications: z.boolean().optional(),
           // "Receive vaccination due alerts and care advice on WhatsApp".
           whatsapp: z.boolean().optional(),
+          theme: z.enum(THEME_MODES).optional(),
+          colorTheme: z.enum(COLOR_THEMES).optional(),
+          welfareMode: z.boolean().optional(),
         })
         .optional(),
     },
@@ -97,6 +100,40 @@ router.patch(
 
     const updated = await User.findByIdAndUpdate(req.user._id, { $set, $unset }, { new: true, runValidators: true });
     res.json({ ...updated.toJSON(), onboarding: await onboardingFor(updated) });
+  },
+);
+
+router.patch(
+  '/me/preferences',
+  apiDoc({
+    summary: 'Update user UI and welfare preferences',
+    description: 'Persists `theme` (`light|dark|system`), `colorTheme` (`forest|ocean|violet|rose|amber`), `welfareMode` (`boolean`), and optional communication preferences.',
+  }),
+  validate({
+    body: {
+      theme: z.enum(THEME_MODES).optional(),
+      colorTheme: z.enum(COLOR_THEMES).optional(),
+      welfareMode: z.boolean().optional(),
+      language: z.enum(LANGUAGE_CODES).optional(),
+      notifications: z.boolean().optional(),
+      whatsapp: z.boolean().optional(),
+    },
+  }),
+  async (req, res) => {
+    const prefs = req.valid.body;
+    const user = await User.findById(req.user._id);
+    const $set = {};
+    const $unset = {};
+    for (const [key, value] of Object.entries(prefs)) {
+      if (value !== undefined) $set[`preferences.${key}`] = value;
+    }
+    if (prefs.whatsapp === true && !user.preferences?.whatsapp) $set['preferences.whatsappConsentAt'] = new Date();
+    if (prefs.whatsapp === false) $unset['preferences.whatsappConsentAt'] = 1;
+    const update = { ...(Object.keys($set).length && { $set }), ...(Object.keys($unset).length && { $unset }) };
+    const updated = Object.keys(update).length
+      ? await User.findByIdAndUpdate(req.user._id, update, { new: true, runValidators: true })
+      : user;
+    res.json({ preferences: updated.toJSON().preferences });
   },
 );
 

@@ -11,6 +11,8 @@ import { Post } from '../community/community.model.js';
 import { CommunityDog } from '../community-dogs/community-dog.model.js';
 import { Pet } from '../pets/pet.model.js';
 import { Report } from '../reports/report.model.js';
+import { ReturnRequest } from '../shop/aftercare.model.js';
+import { ShopOrder } from '../shop/shop.model.js';
 import { User } from '../users/user.model.js';
 import { SearchLog, Vendor } from '../vendors/vendor.model.js';
 
@@ -25,15 +27,32 @@ function startOfLocalDay() {
   return new Date(local.getTime() - offset);
 }
 
-// The admin sidebar's queue badges, refreshed on every page change: three indexed counts, where
+// A return is open until it is rejected, cancelled or refunded. A cash-on-delivery refund still
+// waits after that, until staff record the transfer (POST /admin/shop/returns/:id/refund-paid).
+const RETURNS_AWAITING_ACTION = {
+  $or: [
+    { status: { $in: ['requested', 'approved', 'picked_up', 'received'] } },
+    { status: 'refunded', 'refund.method': 'manual', 'refund.status': 'pending' },
+  ],
+};
+
+// The admin sidebar's queue badges, refreshed on every page change: a few indexed counts, where
 // /dashboard runs a dozen counts and three aggregations over whole collections.
 router.get('/badges', analytics, async (_req, res) => {
-  const [awaitingApproval, awaitingReview, open] = await Promise.all([
+  const [awaitingApproval, awaitingReview, open, sellersAwaiting, returnsAwaiting] = await Promise.all([
     Vendor.countDocuments({ status: 'pending', 'kyc.status': 'submitted' }),
     AdoptionListing.countDocuments({ status: 'pending_review' }),
     Report.countDocuments({ status: 'open' }),
+    Vendor.countDocuments({ 'seller.status': 'submitted' }),
+    ReturnRequest.countDocuments(RETURNS_AWAITING_ACTION),
   ]);
-  res.json({ vendors: { awaitingApproval }, adoption: { awaitingReview }, reports: { open } });
+  res.json({
+    vendors: { awaitingApproval },
+    adoption: { awaitingReview },
+    reports: { open },
+    sellers: { awaitingReview: sellersAwaiting },
+    shopReturns: { awaitingAction: returnsAwaiting },
+  });
 });
 
 router.get('/dashboard', analytics, async (_req, res) => {
@@ -133,7 +152,34 @@ router.get(
       { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$payment.paidAt', timezone: tz } }, amountPaise: { $sum: '$payment.amountPaise' } } },
       { $sort: { _id: 1 } },
     ]);
-    res.json({ from, to, series: Object.fromEntries(entries), revenue: revenue.map((r) => ({ date: r._id, amountPaise: r.amountPaise })) });
+    // Shop orders and their GMV, both dated by when the order was made. An order counts once it is
+    // placed (cash on delivery at once, online once paid) and while it is not wholly cancelled. GMV is
+    // price x quantity of the lines not cancelled: before coupons and points, without delivery fees,
+    // whether or not cash has been collected yet. Returns are not deducted.
+    const shop = await ShopOrder.aggregate([
+      { $match: { createdAt: { $gte: from, $lte: to }, status: { $nin: ['pending_payment', 'cancelled'] } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: tz } },
+          count: { $sum: 1 },
+          amountPaise: {
+            $sum: {
+              $sum: {
+                $map: { input: '$items', as: 'i', in: { $cond: [{ $eq: ['$$i.cancelled', true] }, 0, { $multiply: ['$$i.pricePaise', '$$i.qty'] }] } },
+              },
+            },
+          },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]);
+    res.json({
+      from,
+      to,
+      series: { ...Object.fromEntries(entries), shopOrders: shop.map((r) => ({ date: r._id, count: r.count })) },
+      revenue: revenue.map((r) => ({ date: r._id, amountPaise: r.amountPaise })),
+      shopGmv: shop.map((r) => ({ date: r._id, amountPaise: r.amountPaise })),
+    });
   },
 );
 

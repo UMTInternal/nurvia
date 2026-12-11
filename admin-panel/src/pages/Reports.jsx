@@ -3,13 +3,14 @@ import { api } from '../api.js';
 import { Badge, ErrorNote, Pager, Table, formatDate, useApi, useConfirm } from '../ui.jsx';
 import { useFilters } from '../useFilters.js';
 
-// Where a moderator goes to act on each kind of reported item. Reported users have no screen of their own.
+// Where a moderator goes to act on each kind of reported item. 
 const TARGET_LINKS = {
   post: () => '/moderation?type=posts',
   comment: () => '/moderation?type=comments',
   review: () => '/moderation?type=reviews',
   community_dog: () => '/moderation?type=community-dogs',
   adoption_listing: () => '/moderation?type=adoption-listings',
+  user: (id) => `/customers/${id}`,
   vendor: (id) => `/vendors/${id}`,
 };
 

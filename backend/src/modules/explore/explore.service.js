@@ -25,9 +25,8 @@ export async function resolvePlace({ lat, lng, locality, city }, userId) {
     const match = matchCity(cities, { lat, lng });
     return { source: 'gps', lat, lng, city: match?.name ?? null, locality: locality ?? null };
   }
-  if (locality) {
-    const found = findLocality(cities, locality, city);
-    if (!found) throw badRequest('Choose a locality from the list', { localities: popularLocalities(cities, city) });
+  const found = locality ? findLocality(cities, locality, city) : null;
+  if (found) {
     const [lngValue, latValue] = found.locality.center.coordinates;
     return { source: 'locality', lat: latValue, lng: lngValue, city: found.city.name, locality: found.locality.name };
   }
@@ -38,6 +37,8 @@ export async function resolvePlace({ lat, lng, locality, city }, userId) {
       return { source: 'saved', lat: latValue, lng: lngValue, city: user.city ?? null, locality: user.locality ?? null };
     }
   }
+  // An unknown name is only an error when there is no saved location to search from instead.
+  if (locality) throw badRequest('Choose a locality from the list', { localities: popularLocalities(cities, city) });
   return { source: 'none', lat: undefined, lng: undefined, city: city ?? null, locality: null };
 }
 

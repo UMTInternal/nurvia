@@ -11,7 +11,7 @@ const STATES = [
   ['disabled', 'Disabled'],
 ];
 const MODULE_LABELS = { booking: 'Service booking', marketplace: 'Marketplace' };
-const EMPTY_CITY = { name: '', slug: '', region: '', aliases: '', lat: '', lng: '', radiusKm: 40, status: 'coming_soon' };
+const EMPTY_CITY = { name: '', slug: '', region: '', aliases: '', lat: '', lng: '', radiusKm: 40, status: 'coming_soon', localities: [] };
 const slugify = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
 function StateSelect({ value, onChange, disabled, label }) {
@@ -66,7 +66,7 @@ export default function Platform() {
     setEditing(city ?? {});
     setForm(
       city
-        ? { name: city.name, slug: city.slug, region: city.region ?? '', aliases: (city.aliases ?? []).join(', '), lat: city.center.coordinates[1], lng: city.center.coordinates[0], radiusKm: city.radiusKm, status: city.status }
+        ? { name: city.name, slug: city.slug, region: city.region ?? '', aliases: (city.aliases ?? []).join(', '), lat: city.center.coordinates[1], lng: city.center.coordinates[0], radiusKm: city.radiusKm, status: city.status, localities: (city.localities ?? []).map((l) => ({ name: l.name, lat: l.center.coordinates[1], lng: l.center.coordinates[0], popular: Boolean(l.popular) })) }
         : EMPTY_CITY,
     );
     setFormError(null);
@@ -75,7 +75,15 @@ export default function Platform() {
   const saveCity = async (e) => {
     e.preventDefault();
     setFormError(null);
+    const localities = form.localities.map((l) => ({ name: l.name.trim(), center: { lat: Number(l.lat), lng: Number(l.lng) }, popular: l.popular }));
+    if (localities.some((l) => l.name.length < 2 || l.name.length > 80 || !(Math.abs(l.center.lat) <= 90) || !(Math.abs(l.center.lng) <= 180))) {
+      return setFormError(new Error('Each locality needs a name (2 to 80 characters) and a valid latitude and longitude'));
+    }
+    if (new Set(localities.map((l) => l.name.toLowerCase())).size !== localities.length) return setFormError(new Error('Locality names must be different'));
+    if (localities.length > 300) return setFormError(new Error('At most 300 localities'));
+    setSaving(true);
     const body = {
+      localities,
       name: form.name.trim(),
       slug: form.slug.trim(),
       region: form.region.trim() || undefined,
@@ -91,7 +99,18 @@ export default function Platform() {
       reload();
     } catch (err) {
       setFormError(err);
+    } finally {
+      setSaving(false);
     }
+  };
+  const setLocality = (i, key, value) => setForm((f) => ({ ...f, localities: f.localities.map((l, j) => (j === i ? { ...l, [key]: value } : l)) }));
+  const [saving, setSaving] = useState(false);
+  const [codMax, setCodMax] = useState(null);
+  const saveCod = (body) => run('cod', () => api.patch('/admin/platform/marketplace', body));
+  const saveCodMax = () => {
+    const rupees = Number(codMax);
+    if (codMax === '' || !(rupees >= 0 && rupees <= 100000)) return setActionError(new Error('Max COD order must be between ₹0 and ₹1,00,000'));
+    saveCod({ codMaxOrderPaise: Math.round(rupees * 100) }).then(() => setCodMax(null));
   };
 
   return (
@@ -144,12 +163,34 @@ export default function Platform() {
               </label>
             </div>
             <span className="small muted">People whose location is within the radius are treated as being in this city.</span>
+            <div className="stack" style={{ gap: 8 }}>
+              <strong className="small">Localities ({form.localities.length})</strong>
+              <span className="small muted">Neighbourhoods customers can pick when they do not share their location. Popular ones are offered first.</span>
+              {form.localities.map((l, i) => (
+                <div key={i} className="row" style={{ flexWrap: 'nowrap', gap: 6 }}>
+                  <input aria-label="Locality name" placeholder="Indiranagar" value={l.name} onChange={(e) => setLocality(i, 'name', e.target.value)} required maxLength={80} style={{ flex: 2, minWidth: 0 }} />
+                  <input aria-label="Latitude" type="number" step="any" min="-90" max="90" placeholder="lat" value={l.lat} onChange={(e) => setLocality(i, 'lat', e.target.value)} required style={{ flex: 1, minWidth: 0 }} />
+                  <input aria-label="Longitude" type="number" step="any" min="-180" max="180" placeholder="lng" value={l.lng} onChange={(e) => setLocality(i, 'lng', e.target.value)} required style={{ flex: 1, minWidth: 0 }} />
+                  <label className="small" style={{ whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" checked={l.popular} onChange={(e) => setLocality(i, 'popular', e.target.checked)} /> Popular
+                  </label>
+                  <button type="button" onClick={() => setForm((f) => ({ ...f, localities: f.localities.filter((_, j) => j !== i) }))}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <div>
+                <button type="button" disabled={form.localities.length >= 300} onClick={() => setForm((f) => ({ ...f, localities: [...f.localities, { name: '', lat: f.lat, lng: f.lng, popular: false }] }))}>
+                  <Plus size={14} /> Add locality
+                </button>
+              </div>
+            </div>
             <ErrorNote error={formError} />
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button type="button" onClick={() => dialog.current.close()}>
                 Cancel
               </button>
-              <button className="primary">{editing._id ? 'Save city' : 'Add city'}</button>
+              <button className="primary" disabled={saving}>{editing._id ? 'Save city' : 'Add city'}</button>
             </div>
           </form>
         )}
@@ -244,6 +285,44 @@ export default function Platform() {
               <div className="empty">No cities yet. Until you add one, booking and the marketplace run everywhere.</div>
             )}
           </section>
+
+          {data.marketplace && (
+            <section className="card">
+              <div className="card-head">
+                <div>
+                  <h2 style={{ margin: 0 }}>Marketplace payments</h2>
+                  <div className="small muted">Cash on delivery for shop orders</div>
+                </div>
+              </div>
+              <ul className="pf-list">
+                <li>
+                  <div style={{ fontWeight: 600 }}>Marketplace COD enabled</div>
+                  <Switch checked={data.marketplace.codEnabled} label="Marketplace COD enabled" disabled={!editable || Boolean(busy)} onChange={(v) => saveCod({ codEnabled: v })} />
+                </li>
+                <li>
+                  <label style={{ fontWeight: 600 }} htmlFor="cod-max">
+                    Max COD order (₹)
+                  </label>
+                  <div className="row">
+                    <input
+                      id="cod-max"
+                      type="number"
+                      min={0}
+                      max={100000}
+                      step={0.01}
+                      disabled={!editable || Boolean(busy)}
+                      value={codMax ?? data.marketplace.codMaxOrderPaise / 100}
+                      onChange={(e) => setCodMax(e.target.value)}
+                      style={{ width: 130 }}
+                    />
+                    <button disabled={!editable || Boolean(busy) || codMax === null} onClick={saveCodMax}>
+                      Save
+                    </button>
+                  </div>
+                </li>
+              </ul>
+            </section>
+          )}
 
           <div className="grid-2" style={{ alignItems: 'start' }}>
             <section className="card">

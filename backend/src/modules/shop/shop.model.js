@@ -6,6 +6,9 @@ const { ObjectId } = mongoose.Schema.Types;
 
 export const PET_TYPES = ['dog', 'cat', 'bird', 'fish', 'small_pet'];
 export const LIFE_STAGES = ['puppy_kitten', 'adult', 'senior', 'all'];
+export const PRODUCT_FOCUSES = ['digestion', 'growth', 'skin_coat', 'general_wellness', 'joint_care', 'dental', 'weight_control', 'other'];
+export const DIET_PREFERENCES = ['any', 'grain_free', 'high_protein', 'limited_ingredients', 'hypoallergenic', 'vegetarian', 'prescription'];
+export const APPROVAL_STATUSES = ['pending', 'approved', 'rejected'];
 export const MAX_VARIANTS = 50;
 export const MAX_OPTIONS = 2;
 export const DEFAULT_LOW_STOCK = 5;
@@ -38,6 +41,21 @@ const productSchema = new mongoose.Schema(
     lifeStages: [{ type: String, enum: LIFE_STAGES }],
     // Ingredients a pet may be allergic to (chicken, beef, grain...).
     allergens: [{ type: String, lowercase: true, trim: true, maxlength: 40 }],
+    ingredients: [{ type: String, lowercase: true, trim: true, maxlength: 80 }],
+    productFocus: { type: String, enum: PRODUCT_FOCUSES },
+    dietPreference: { type: String, enum: DIET_PREFERENCES, default: 'any' },
+    approvalStatus: { type: String, enum: APPROVAL_STATUSES, default: 'approved', index: true },
+    approvalReason: String,
+    approvedBy: { type: ObjectId, ref: 'User' },
+    approvedAt: Date,
+    addons: [
+      {
+        _id: false,
+        name: { type: String, required: true, trim: true, maxlength: 80 },
+        pricePaise: { type: Number, required: true, min: 0 },
+        active: { type: Boolean, default: true },
+      },
+    ],
     weightGrams: { type: Number, min: 0 },
     // false: never returnable (opened food, medicines). Otherwise the category's return window applies.
     returnable: { type: Boolean, default: true },

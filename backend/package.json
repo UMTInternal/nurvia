@@ -14,6 +14,7 @@
     "seed": "node scripts/seed.js",
     "db:indexes": "node scripts/create-indexes.js",
     "seed:demo": "node scripts/seed-demo.js",
+    "seed:realistic": "node scripts/seed-realistic.js",
     "seed:indore": "node scripts/seed-indore.js",
     "dev:memory": "node scripts/dev-memory.js",
     "test": "vitest run"

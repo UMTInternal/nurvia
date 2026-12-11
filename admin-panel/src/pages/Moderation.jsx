@@ -38,6 +38,19 @@ const TYPES = {
       </>
     ),
   },
+  'product-reviews': {
+    label: 'Product reviews',
+    statuses: ['visible', 'hidden', 'removed'],
+    actions: VISIBILITY_ACTIONS,
+    owner: (i) => i.author,
+    content: (i) => (
+      <>
+        <strong>{'★'.repeat(i.rating)}</strong> <span className="muted">for {i.product?.name}</span>
+        {i.title && <div><strong>{i.title}</strong></div>}
+        <div>{i.text}</div>
+      </>
+    ),
+  },
   'community-dogs': {
     label: 'Community dogs',
     statuses: ['visible', 'hidden', 'removed'],

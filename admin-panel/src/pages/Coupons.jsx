@@ -7,7 +7,7 @@ import { useFilters } from '../useFilters.js';
 // Cart offers in the shop. A coupon needs its code entered at checkout; an automatic discount is
 // applied without one. Each order gets one offer: a valid entered code, else the best automatic one.
 const KINDS = { all: 'All offers', code: 'Coupon codes', auto: 'Automatic discounts' };
-const EMPTY = { autoApply: false, code: '', description: '', type: 'percent', value: '', maxDiscount: '', minOrder: '', startsAt: '', expiresAt: '', active: true };
+const EMPTY = { autoApply: false, code: '', description: '', type: 'percent', value: '', maxDiscount: '', minOrder: '', startsAt: '', expiresAt: '', active: true, usageLimit: '', perCustomerLimit: '', firstOrderOnly: false, categories: [], sellers: [] };
 
 const rupees = (paise) => (paise ? String(paise / 100) : '');
 const paise = (value) => (value === '' || value === null ? null : Math.round(Number(value) * 100));
@@ -179,10 +179,17 @@ function CouponEditor({ coupon, onClose, onSaved }) {
           startsAt: toLocalInput(coupon.startsAt),
           expiresAt: toLocalInput(coupon.expiresAt),
           active: coupon.active,
+          usageLimit: coupon.usageLimit ? String(coupon.usageLimit) : '',
+          perCustomerLimit: coupon.perCustomerLimit ? String(coupon.perCustomerLimit) : '',
+          firstOrderOnly: Boolean(coupon.firstOrderOnly),
+          categories: (coupon.categories ?? []).map(String),
+          sellers: (coupon.sellers ?? []).map(String),
         },
   );
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const cats = useApi('/admin/categories', { kind: 'product' });
+  const sellerList = useApi('/admin/sellers', { status: 'approved', limit: 100 });
   const dialog = useRef(null);
   useEffect(() => {
     if (!dialog.current.open) dialog.current.showModal();
@@ -196,9 +203,19 @@ function CouponEditor({ coupon, onClose, onSaved }) {
 
   const save = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    const limit = (v) => (v === '' ? null : Number(v));
+    const usageLimit = limit(form.usageLimit);
+    const perCustomerLimit = limit(form.perCustomerLimit);
+    if ([usageLimit, perCustomerLimit].some((n) => n !== null && !(Number.isInteger(n) && n >= 1))) return setError(new Error('Limits must be whole numbers of 1 or more'));
+    if (form.categories.length > 50 || form.sellers.length > 50) return setError(new Error('Choose at most 50 categories and 50 sellers'));
+    setBusy(true);
     const body = {
+      usageLimit,
+      perCustomerLimit,
+      firstOrderOnly: form.firstOrderOnly,
+      categories: form.categories,
+      sellers: form.sellers,
       ...(isNew && { code: form.code.trim().toUpperCase() }),
       autoApply: form.autoApply,
       description: form.description.trim() || null,
@@ -289,6 +306,21 @@ function CouponEditor({ coupon, onClose, onSaved }) {
             <input type="datetime-local" value={form.expiresAt} onChange={set('expiresAt')} min={form.startsAt || undefined} />
           </label>
         </div>
+        <div className="grid-fields">
+          <label className="field">
+            Total uses allowed
+            <input type="number" min={1} step={1} value={form.usageLimit} onChange={set('usageLimit')} placeholder="Unlimited" />
+          </label>
+          <label className="field">
+            Uses per customer
+            <input type="number" min={1} step={1} value={form.perCustomerLimit} onChange={set('perCustomerLimit')} placeholder="Unlimited" />
+          </label>
+        </div>
+        <label className="choice">
+          <input type="checkbox" checked={form.firstOrderOnly} onChange={set('firstOrderOnly')} /> First order only
+        </label>
+        <Picker legend="Only these product categories (none: all)" items={cats.data} error={cats.error} value={form.categories} onChange={(v) => setForm((f) => ({ ...f, categories: v }))} label={(c) => c.name} />
+        <Picker legend="Only these sellers (none: all)" items={sellerList.data?.items} error={sellerList.error} value={form.sellers} onChange={(v) => setForm((f) => ({ ...f, sellers: v }))} label={(v) => v.businessName} />
         <label className="choice">
           <input type="checkbox" checked={form.active} onChange={set('active')} /> Switched on
         </label>
@@ -309,5 +341,27 @@ function CouponEditor({ coupon, onClose, onSaved }) {
         </div>
       </form>
     </dialog>
+  );
+}
+
+function Picker({ legend, items, error, value, onChange, label }) {
+  const toggle = (id) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  // Already-chosen ids that are not in the loaded list stay visible so they can be removed.
+  const known = new Set((items ?? []).map((i) => i._id));
+  return (
+    <fieldset className="choices">
+      <legend>{legend}</legend>
+      {error && <span className="small muted">Could not load the list: {error.message}</span>}
+      {(items ?? []).map((i) => (
+        <label key={i._id} className="choice">
+          <input type="checkbox" checked={value.includes(i._id)} onChange={() => toggle(i._id)} /> {label(i)}
+        </label>
+      ))}
+      {value.filter((id) => !known.has(id)).map((id) => (
+        <label key={id} className="choice">
+          <input type="checkbox" checked onChange={() => toggle(id)} /> <span className="mono small">{id.slice(-6)}</span>
+        </label>
+      ))}
+    </fieldset>
   );
 }

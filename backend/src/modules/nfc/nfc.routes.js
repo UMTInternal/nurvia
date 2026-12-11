@@ -21,7 +21,7 @@ const withUrl = (tag) => ({ ...(tag.toJSON?.() ?? tag), publicUrl: tagUrl(tag) }
 
 // ---- Public recovery profile (no sign-in; this is what a tag tap opens) ----
 
-const publicLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, skip: () => env.nodeEnv === 'test' });
+const publicLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, skip: () => env.skipRateLimit });
 const code = z.string().regex(/^[A-Za-z0-9_-]{8,40}$/);
 
 async function activeTag(tagCode) {

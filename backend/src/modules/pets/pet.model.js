@@ -24,6 +24,11 @@ const petSchema = new mongoose.Schema(
     allergies: [String],
     conditions: [String], // ongoing medical conditions, e.g. "hip dysplasia"
     behaviour: { type: String, maxlength: 1000 },
+    temperament: [String],
+    coatGroomingNeeds: [String],
+    handlingPrecautions: mongoose.Schema.Types.Mixed,
+    behaviourTags: [String],
+    medConditionsHistory: [String],
     emergencyNotes: { type: String, maxlength: 1000 },
     emergencyContact: { name: String, phone: String },
     notes: { type: String, maxlength: 2000 },
@@ -102,7 +107,29 @@ reminderSchema.index({ tenant: 1, owner: 1, dueAt: 1 });
 // Used by the reminder dispatcher, which scans across tenants.
 reminderSchema.index({ dueAt: 1, sentAt: 1, completedAt: 1 });
 
+export const DIARY_CATEGORIES = ['general', 'milestone', 'feeding', 'walk', 'water', 'health', 'grooming', 'behavior', 'other'];
+export const DIARY_MOODS = ['happy', 'calm', 'playful', 'tired', 'anxious', 'unwell', 'other'];
+
+const petDiarySchema = new mongoose.Schema(
+  {
+    pet: { type: ObjectId, ref: 'Pet', required: true },
+    owner: { type: ObjectId, ref: 'User', required: true },
+    title: { type: String, required: true, trim: true, maxlength: 160 },
+    note: { type: String, trim: true, maxlength: 4000 },
+    category: { type: String, enum: DIARY_CATEGORIES, default: 'general' },
+    mood: { type: String, enum: DIARY_MOODS, default: 'happy' },
+    entryAt: { type: Date, default: Date.now },
+    waterMl: { type: Number, min: 0, max: 20000 },
+    tags: [{ type: String, trim: true, maxlength: 40 }],
+    attachments: [attachmentSchema],
+  },
+  { timestamps: true },
+);
+petDiarySchema.plugin(tenantPlugin);
+petDiarySchema.index({ tenant: 1, pet: 1, entryAt: -1 });
+
 export const Pet = mongoose.model('Pet', petSchema);
 export const Breed = mongoose.model('Breed', breedSchema);
 export const HealthRecord = mongoose.model('HealthRecord', healthRecordSchema);
 export const Reminder = mongoose.model('Reminder', reminderSchema);
+export const PetDiary = mongoose.model('PetDiary', petDiarySchema);

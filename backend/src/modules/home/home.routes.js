@@ -1,5 +1,5 @@
 // The pet parent app's Home tab in one round trip: offer banners, shop categories, products picked
-// for one of the user's pets, and local stores near them. Staff manage the banners under /admin/banners.
+// for one of the user's pets, best sellers, a restock reminder and local stores near them. Staff manage the banners under /admin/banners.
 import { Router } from 'express';
 import { z } from 'zod';
 import { optionalAuth } from '../../common/auth.js';
@@ -14,7 +14,7 @@ import { attachmentsFor } from '../files/file.routes.js';
 import { ageMonths } from '../pets/care.js';
 import { Pet } from '../pets/pet.model.js';
 import { getPlatform, matchCity, moduleAvailability } from '../platform/platform.service.js';
-import { PET_TYPES, Product } from '../shop/shop.model.js';
+import { PET_TYPES, Product, ShopOrder } from '../shop/shop.model.js';
 import { CARD_FIELDS, SORTS } from '../shop/shop.routes.js';
 import { shownProducts } from '../shop/shop.service.js';
 import { Banner } from './banner.model.js';
@@ -24,6 +24,15 @@ const router = Router();
 const MAX_BANNERS = 5;
 const RECOMMENDED_LIMIT = 3;
 const LOCAL_STORES_LIMIT = 6;
+const BEST_SELLERS_LIMIT = 6;
+const BEST_SELLERS_DAYS = 90;
+// A restock is suggested from this many days before it is due, and only when the purchases it is
+// worked out from span at least RESTOCK_MIN_SPAN_DAYS.
+const RESTOCK_NOTICE_DAYS = 14;
+const RESTOCK_MIN_SPAN_DAYS = 7;
+const DAY_MS = 86_400_000;
+// Orders that were really placed: not cancelled, and not still waiting for payment.
+const PLACED = { status: { $nin: ['cancelled', 'pending_payment'] } };
 
 // Pet species to the pet types products are tagged with. "other" has no products.
 const PRODUCT_PET_TYPE = { dog: 'dog', cat: 'cat', bird: 'bird', fish: 'fish', small_animal: 'small_pet', rabbit: 'small_pet' };
@@ -94,6 +103,75 @@ async function recommendedProducts(pet) {
   return Product.find(filter).select(CARD_FIELDS).sort({ featured: -1, ...SORTS.popular }).limit(RECOMMENDED_LIMIT).lean();
 }
 
+// Visible, in-stock products by units ordered across the shop in the last BEST_SELLERS_DAYS.
+async function bestSellers() {
+  const sold = await ShopOrder.aggregate([
+    { $match: { ...PLACED, createdAt: { $gte: new Date(Date.now() - BEST_SELLERS_DAYS * DAY_MS) } } },
+    { $unwind: '$items' },
+    { $match: { 'items.cancelled': { $ne: true } } },
+    { $group: { _id: '$items.product', units: { $sum: '$items.qty' } } },
+  ]);
+  if (!sold.length) return [];
+  const units = new Map(sold.map((s) => [String(s._id), s.units]));
+  const products = await Product.find(await shownProducts({ inStock: true, _id: { $in: sold.map((s) => s._id) } })).select(CARD_FIELDS).lean();
+  return products.sort((a, b) => units.get(String(b._id)) - units.get(String(a._id)) || String(a._id).localeCompare(String(b._id))).slice(0, BEST_SELLERS_LIMIT);
+}
+
+// The one thing this user is most likely to need again, from their own orders only. For each pack
+// (product and SKU) bought on at least two different days: the units bought before the latest
+// purchase lasted from the first purchase to the latest, which gives a daily rate, and the latest
+// units are expected to last (units / rate) days. Left out: packs not yet due within the notice
+// period, overdue by more than one whole cycle (they have probably stopped buying it), still on
+// the way from the latest order, or no longer sold. null when nothing qualifies.
+async function predictiveRestock(userId) {
+  const orders = await ShopOrder.find({ user: userId, ...PLACED }).sort({ createdAt: 1 }).select('items fulfilments status createdAt').lean();
+  const packs = new Map();
+  for (const order of orders) {
+    const day = Math.floor(order.createdAt.getTime() / DAY_MS);
+    for (const item of order.items) {
+      if (item.cancelled) continue;
+      const key = `${item.product}:${item.sku}`;
+      if (!packs.has(key)) packs.set(key, { product: item.product, sku: item.sku, buys: [] });
+      const { buys } = packs.get(key);
+      const status = order.fulfilments?.find((f) => String(f.seller) === String(item.seller))?.status ?? order.status;
+      const pending = status !== 'delivered';
+      const last = buys.at(-1);
+      if (last?.day === day) Object.assign(last, { qty: last.qty + item.qty, pending: last.pending || pending });
+      else buys.push({ day, at: order.createdAt, qty: item.qty, pending });
+    }
+  }
+
+  const now = Date.now();
+  const due = [];
+  for (const { product, sku, buys } of packs.values()) {
+    if (buys.length < 2) continue;
+    const first = buys[0];
+    const last = buys.at(-1);
+    const spanDays = last.day - first.day;
+    if (last.pending || spanDays < RESTOCK_MIN_SPAN_DAYS) continue;
+    const usedUnits = buys.slice(0, -1).reduce((n, b) => n + b.qty, 0);
+    const cycleDays = Math.max(1, Math.round((spanDays * last.qty) / usedUnits));
+    const dueAt = new Date(last.at.getTime() + cycleDays * DAY_MS);
+    const daysLeft = Math.ceil((dueAt.getTime() - now) / DAY_MS);
+    if (daysLeft > RESTOCK_NOTICE_DAYS || daysLeft < -cycleDays) continue;
+    due.push({ product, sku, prediction: { lastOrderedAt: last.at, lastQty: last.qty, timesOrdered: buys.length, cycleDays, dueAt, daysLeft } });
+  }
+  if (!due.length) return null;
+  due.sort((a, b) => a.prediction.daysLeft - b.prediction.daysLeft);
+
+  const products = await Product.find(await shownProducts({ _id: { $in: due.map((d) => d.product) } })).select(CARD_FIELDS).lean();
+  for (const { product, sku, prediction } of due) {
+    const card = products.find((p) => String(p._id) === String(product));
+    const variant = card?.variants.find((v) => v.sku === sku && v.stock > 0);
+    if (!variant) continue;
+    // The card is priced for the pack they buy, not the product's cheapest one.
+    const { pricePaise, mrpPaise } = variant;
+    const discountPct = mrpPaise ? Math.max(0, Math.round((1 - pricePaise / mrpPaise) * 100)) : 0;
+    return { ...card, pricePaise, mrpPaise, discountPct, inStock: true, variants: [variant], sku, variantLabel: variant.label, prediction };
+  }
+  return null;
+}
+
 const HOME_EXAMPLE = {
   location: { source: 'gps', lat: 12.9784, lng: 77.6408, city: 'Bengaluru', locality: null },
   pet: { _id: '6ad889a8e6cbea1891b82300', name: 'Bruno', species: 'dog', breed: 'Golden Retriever', weightKg: 31.5, ageMonths: 43, lifeStage: 'adult', photo: null, allergies: ['chicken'], conditions: ['sensitive skin'] },
@@ -115,6 +193,19 @@ const HOME_EXAMPLE = {
       variants: [{ sku: 'DES-5-1', label: 'Pack of 6', mrpPaise: 59400, pricePaise: 49900, stock: 35 }],
     },
   ],
+  bestSellers: [
+    {
+      _id: '6ad889a8e6cbea1891b82601', name: 'Probiotic Powder', slug: 'probiotic-powder', brand: 'BarkOut', images: [], art: { kind: 'tube', color: '#1f5c4a', accent: '#ff7a45' },
+      pricePaise: 49900, mrpPaise: 49900, discountPct: 0, inStock: true, ratingAvg: 4.9, ratingCount: 320, petTypes: ['dog'], category: '6ad889a8e6cbea1891b82500',
+      variants: [{ sku: 'BARK-100', label: '100 g', mrpPaise: 49900, pricePaise: 49900, stock: 12 }],
+    },
+  ],
+  restock: {
+    _id: '6ad889a8e6cbea1891b82602', name: 'Adult Dry Food', slug: 'adult-dry-food', brand: 'Desi Dog Co.', images: [], art: { kind: 'bag', color: '#1f5c4a', accent: '#ff7a45' },
+    pricePaise: 232700, mrpPaise: 245000, discountPct: 5, inStock: true, ratingAvg: 4.8, ratingCount: 412, petTypes: ['dog'], category: '6ad889a8e6cbea1891b82500',
+    variants: [{ sku: 'ADF-3', label: '3 kg', mrpPaise: 245000, pricePaise: 232700, stock: 20 }], sku: 'ADF-3', variantLabel: '3 kg',
+    prediction: { lastOrderedAt: '2026-11-16T09:00:00.000Z', lastQty: 1, timesOrdered: 3, cycleDays: 30, dueAt: '2026-12-16T09:00:00.000Z', daysLeft: 8 },
+  },
   localStores: {
     items: [
       {
@@ -132,14 +223,16 @@ const HOME_EXAMPLE = {
 router.get(
   '/content',
   apiDoc({
-    summary: 'Home screen: banners, shop categories, products recommended for a pet, local stores',
+    summary: 'Home screen: banners, shop categories, products recommended for a pet, best sellers, restock reminder, local stores',
     description: [
       'Everything the Home tab shows, in one call. Works signed out; signed in, it is personalised for one of the user\'s pets.',
       '`pet`: the pet the screen is for (`petId`, or the user\'s first pet; `null` when signed out or the user has no pets). Use it for the header and "Recommended for {name}". `lifeStage` is `young` (under a year), `adult` or `senior` (from 7 years for dogs, 11 for cats); `null` when the age is not known.',
       '`banners`: live offer banners for the pet\'s type and the user\'s city, in display order, at most 5. "{pet}" in the text is already replaced with the pet\'s name. Open `cta.link` when the button is tapped.',
       '`categories`: top-level shop categories in display order; open `GET /shop/products?category=<slug>`. `icon` is a key the app maps to its own icon.',
       '`recommended`: up to 3 in-stock products for the pet\'s species, featured and best-selling first. Puppy and kitten products are only suggested for pets under a year, and products whose name, tags or highlights mention one of the pet\'s `allergies` are left out. Signed out or no pets: the shop\'s featured best sellers. Product cards are the same as in `GET /shop/products`.',
-      'Categories and recommended products are empty while the marketplace is switched off. `marketplace.state` says whether shopping is live where the user is (`active`, `coming_soon`, `disabled`, `unavailable`).',
+      `\`bestSellers\`: up to ${BEST_SELLERS_LIMIT} visible, in-stock products by units ordered in the last ${BEST_SELLERS_DAYS} days (cancelled and unpaid orders and cancelled lines not counted). Empty when nothing has been ordered.`,
+      `\`restock\`: signed in only, from the user's own orders; \`null\` when signed out or there is not enough history. A pack (SKU) bought on at least two different days, at least ${RESTOCK_MIN_SPAN_DAYS} days apart from first to latest, is expected to run out at the rate it was used before. The most urgent one due within ${RESTOCK_NOTICE_DAYS} days is returned: a product card priced for that pack, plus \`sku\`, \`variantLabel\` and \`prediction\` (\`daysLeft\` is zero or negative when overdue). Not tied to a particular pet.`,
+      'Categories, recommended products and best sellers are empty, and `restock` is null, while the marketplace is switched off. `marketplace.state` says whether shopping is live where the user is (`active`, `coming_soon`, `disabled`, `unavailable`).',
       '`localStores`: up to 6 pet shops, pharmacies and boutiques within 5 km, nearest first (cards as in `GET /explore/shops`; "View all" opens that with the same location). Location: `lat`/`lng` from the phone, else a `locality` picked by hand, else the location saved on the account. With none of them, shops in `city`, best rated first, and `radiusKm` is `null`.',
     ].join('\n\n'),
     responses: { 200: { description: 'Home screen content', example: HOME_EXAMPLE } },
@@ -153,13 +246,18 @@ router.get(
     const [pet, { features, cities }] = await Promise.all([homePet(req.user, req.valid.query.petId), getPlatform()]);
     const shopping = features.marketplace;
 
-    const [banners, categories, recommended, shops, marketplace] = await Promise.all([
+    const [banners, categories, recommended, popular, restock, shops, marketplace] = await Promise.all([
       homeBanners({ pet, citySlug: matchCity(cities, at)?.slug }),
       shopping ? Category.find({ kind: 'product', active: true, parent: null }).sort({ sortOrder: 1, name: 1 }).select('name slug icon').lean() : [],
       shopping ? recommendedProducts(pet) : [],
+      shopping ? bestSellers() : [],
+      shopping && req.user ? predictiveRestock(req.user._id) : null,
       findShops(place),
       moduleAvailability('marketplace', at),
     ]);
+    // Signed in, the response holds the user's own data: no cache may keep it or hand it to another.
+    res.vary('Authorization');
+    if (req.user) res.set('Cache-Control', 'private, no-store');
     res.json({
       location: placeOut(place),
       pet,
@@ -167,6 +265,8 @@ router.get(
       banners,
       categories,
       recommended,
+      bestSellers: popular,
+      restock,
       localStores: { items: shops.slice(0, LOCAL_STORES_LIMIT), total: shops.length, radiusKm: near ? DEFAULT_RADIUS_KM : null },
     });
   },

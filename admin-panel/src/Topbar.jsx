@@ -1,16 +1,18 @@
-import { Bell, LogOut, Moon, Search, Sun, SunMoon } from 'lucide-react';
+import { Bell, KeyRound, LogOut, Menu, Moon, Search, Sun, SunMoon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { api } from './api.js';
+import { api, tokens } from './api.js';
 import { NurviaMark } from './icons.jsx';
 import { useSession } from './session.jsx';
-import { ago, useApi } from './ui.jsx';
+import { ErrorNote, ago, useApi } from './ui.jsx';
 
-const TYPE_LABELS = { vendor: 'Vendor', booking: 'Booking', community_dog: 'Community dog', adoption_listing: 'Adoption' };
+const TYPE_LABELS = { user: 'Customer', pet: 'Pet', vendor: 'Vendor', booking: 'Booking', community_dog: 'Community dog', adoption_listing: 'Adoption' };
 
-// Where each search hit opens in the panel. Users and pets have no screen, so their hits are left out.
+// Where each search hit opens in the panel. Pets open the pet list filtered by name.
 const linkFor = (r) =>
   ({
+    user: `/customers/${r.id}`,
+    pet: `/pets?q=${encodeURIComponent(r.title ?? '')}`,
     vendor: `/vendors/${r.id}`,
     booking: `/bookings/${r.id}`,
     community_dog: '/moderation?type=community-dogs',
@@ -79,7 +81,7 @@ function GlobalSearch() {
       <input
         ref={input}
         type="search"
-        placeholder="Search vendors, bookings…"
+        placeholder="Search users, pets, vendors, bookings…"
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
@@ -128,6 +130,16 @@ function SystemPill() {
   );
 }
 
+// Where a notification opens: vendor applications, safety reports, shop orders and returns.
+const noteLink = (n) => {
+  const type = n.type ?? '';
+  if (n.data?.vendorId) return `/vendors/${n.data.vendorId}`;
+  if (n.data?.reportId || /^(report|safety)/.test(type)) return '/reports';
+  if (type.startsWith('shop.return')) return '/shop/returns';
+  if (type.startsWith('shop.') && n.data?.orderId) return `/shop/orders/${n.data.orderId}`;
+  return null;
+};
+
 function Notifications() {
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
@@ -162,11 +174,11 @@ function Notifications() {
                   <div className="small muted">{ago(n.createdAt)}</div>
                 </>
               );
-              // A vendor application notification opens that application.
-              return n.data?.vendorId ? (
+              const to = noteLink(n);
+              return to ? (
                 <Link
                   key={n._id}
-                  to={`/vendors/${n.data.vendorId}`}
+                  to={to}
                   className={`tb-note ${n.readAt ? '' : 'unread'}`}
                   onClick={() => {
                     setOpen(false);
@@ -187,6 +199,62 @@ function Notifications() {
         </div>
       )}
     </div>
+  );
+}
+
+const PALETTES = [
+  ['forest', 'Forest green'],
+  ['ocean', 'Ocean blue'],
+  ['violet', 'Royal violet'],
+  ['rose', 'Rose pink'],
+  ['amber', 'Sunset amber'],
+];
+
+function applyPalette(value) {
+  if (!value || value === 'forest') document.documentElement.removeAttribute('data-palette');
+  else document.documentElement.setAttribute('data-palette', value);
+}
+
+function usePalette() {
+  const [palette, setPalette] = useState(() => {
+    try {
+      const saved = localStorage.getItem('nurvia.admin.palette');
+      return PALETTES.some(([k]) => k === saved) ? saved : 'forest';
+    } catch {
+      return 'forest';
+    }
+  });
+
+  useEffect(() => {
+    applyPalette(palette);
+  }, [palette]);
+
+  const changePalette = (next) => {
+    applyPalette(next);
+    try {
+      localStorage.setItem('nurvia.admin.palette', next);
+    } catch {
+      /* storage unavailable */
+    }
+    setPalette(next);
+  };
+
+  return [palette, changePalette];
+}
+
+function ThemeColourPicker() {
+  const [palette, setPalette] = usePalette();
+  return (
+    <label className="tb-palette" title="Theme colour">
+      <span className="tb-palette-dot" aria-hidden="true" />
+      <select value={palette} onChange={(e) => setPalette(e.target.value)} aria-label="Theme colour">
+        {PALETTES.map(([key, label]) => (
+          <option key={key} value={key}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -212,11 +280,74 @@ function useTheme() {
   return [theme, next];
 }
 
+// Staff change their own password. The API signs out every other session and returns fresh tokens for this one.
+function PasswordDialog({ onClose }) {
+  const ref = useRef(null);
+  const [form, setForm] = useState({ currentPassword: '', newPassword: '', confirm: '' });
+  const [error, setError] = useState(null);
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => ref.current?.showModal(), []);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (form.newPassword !== form.confirm) return setError(new Error('The new passwords do not match'));
+    setBusy(true);
+    setError(null);
+    try {
+      tokens.save(await api.post('/auth/password', { currentPassword: form.currentPassword, newPassword: form.newPassword }));
+      setDone(true);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog ref={ref} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <h2>Change password</h2>
+        {done ? (
+          <p className="muted">Password changed. Your other sessions were signed out.</p>
+        ) : (
+          <>
+            <label className="field">
+              Current password
+              <input type="password" value={form.currentPassword} onChange={set('currentPassword')} required maxLength={200} autoComplete="current-password" autoFocus />
+            </label>
+            <label className="field">
+              New password (at least 12 characters)
+              <input type="password" value={form.newPassword} onChange={set('newPassword')} required minLength={12} maxLength={200} autoComplete="new-password" />
+            </label>
+            <label className="field">
+              Repeat new password
+              <input type="password" value={form.confirm} onChange={set('confirm')} required minLength={12} maxLength={200} autoComplete="new-password" />
+            </label>
+          </>
+        )}
+        <ErrorNote error={error} />
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" onClick={() => ref.current.close()}>
+            {done ? 'Close' : 'Cancel'}
+          </button>
+          {!done && (
+            <button type="submit" className="primary" disabled={busy}>
+              Change password
+            </button>
+          )}
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 // The signed-in staff member: name, role, theme and sign out.
 function AccountMenu() {
   const { session, logout } = useSession();
   const [theme, nextTheme] = useTheme();
   const [open, setOpen] = useState(false);
+  const [changing, setChanging] = useState(false);
   const name = session.user.name ?? session.user.email;
   const role = session.user.roles.find((r) => ['super_admin', 'admin', 'staff'].includes(r))?.replace('_', ' ');
   const [, themeLabel, ThemeIcon] = THEMES.find(([k]) => k === theme);
@@ -240,27 +371,66 @@ function AccountMenu() {
           <button className="tb-menu-item" onClick={nextTheme}>
             <ThemeIcon size={15} /> Theme: {themeLabel}
           </button>
+          <button
+            className="tb-menu-item"
+            onClick={() => {
+              setOpen(false);
+              setChanging(true);
+            }}
+          >
+            <KeyRound size={15} /> Change password
+          </button>
           <button className="tb-menu-item" onClick={logout}>
             <LogOut size={15} /> Sign out
           </button>
         </div>
       )}
+      {changing && <PasswordDialog onClose={() => setChanging(false)} />}
     </div>
   );
 }
 
-export default function Topbar() {
+function fallbackBreadcrumb(pathname) {
+  if (pathname === '/') return ['Master', 'Overview'];
+  const seg = pathname.replace(/^\//, '').split('/')[0] || 'Overview';
+  const label = seg.replaceAll('-', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return ['Master', label];
+}
+
+export default function Topbar({ navOpen, onToggleNav, workspaceLabel, pageLabel }) {
+  const { pathname } = useLocation();
+  const [fallbackWs, fallbackPg] = fallbackBreadcrumb(pathname);
+  const ws = workspaceLabel || fallbackWs;
+  const pg = pageLabel || fallbackPg;
+
   return (
     <header className="topbar">
       <div className="tb-brand">
+        <button
+          type="button"
+          className="tb-menu-toggle"
+          onClick={onToggleNav}
+          aria-label={navOpen ? 'Close navigation drawer' : 'Open navigation drawer'}
+          aria-expanded={navOpen}
+          title={navOpen ? 'Collapse navigation' : 'Open navigation'}
+        >
+          <Menu size={18} />
+        </button>
         <NurviaMark size={32} />
         <div>
           <div className="brand-name">Nurvia Petcare</div>
           <div className="brand-sub">Admin portal</div>
         </div>
       </div>
+      <div className="tb-breadcrumb" aria-label="Context breadcrumb">
+        <span className="muted">Nurvia /</span>
+        <strong>{ws}</strong>
+        <span className="muted">·</span>
+        <span>{pg}</span>
+      </div>
       <GlobalSearch />
       <div className="row tb-actions">
+        <ThemeColourPicker />
         <SystemPill />
         <Notifications />
         <AccountMenu />

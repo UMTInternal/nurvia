@@ -149,3 +149,64 @@ export const otpVerifyDoc = apiDoc({
     429: { description: 'Too many wrong codes: request a new one', example: error('TOO_MANY_REQUESTS', 'Too many incorrect attempts; request a new code') },
   },
 });
+
+const INVALID_EMAIL = { summary: 'Invalid email', value: error('VALIDATION_FAILED', 'Request validation failed', [{ path: 'email', message: 'Invalid email' }]) };
+
+export const emailOtpRequestDoc = apiDoc({
+  summary: 'Send a sign-in code to an email address',
+  description:
+    'Send the email address. It receives a 6-digit code whether or not it has a Nurvia account, and the answer is the same either way. Calling again resends the code (after `resendInSeconds`). `devCode` is returned in development only.',
+  requestExample: { email: 'neha@example.com' },
+  responses: {
+    200: { description: 'Code sent', example: { ...CODE_SENT, channel: 'email', sentTo: 'ne•••@example.com' } },
+    400: { description: 'Invalid email, or a field other than `email` was sent', examples: { validation: INVALID_EMAIL } },
+    429: TOO_MANY,
+    503: { description: 'Email delivery is not set up on this server (production, until an email provider is integrated)', example: error('SERVICE_UNAVAILABLE', 'Email codes cannot be sent yet') },
+  },
+});
+
+export const emailOtpVerifyDoc = apiDoc({
+  summary: 'Verify an emailed code: sign in, or create the account',
+  description:
+    'Send the email address, the 6-digit code, and `acceptTerms: true` if the Terms box was ticked. The account with this email is signed in (`isNew: false`); a new email gets an account at once and is signed in with `isNew: true`, as with Google sign-in. Follow `onboarding.nextStep`: a new account has no name, mobile number or city yet, so complete it with `PATCH /users/me` and add the mobile number with `POST /users/me/contact/request` and `/verify`. Staff accounts cannot sign in this way.',
+  requestExample: { email: 'neha@example.com', code: '061350', acceptTerms: true },
+  responses: {
+    200: {
+      description: 'Signed in',
+      example: {
+        user: { _id: USER._id, email: 'neha@example.com', roles: ['pet_parent'], status: 'active' },
+        accessToken: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…',
+        refreshToken: 'cRxS5ZKpuiGgSoH2qiWL…',
+        expiresInSeconds: 900,
+        isNew: true,
+        onboarding: {
+          termsAccepted: true,
+          termsVersion: '2026-01',
+          profileComplete: false,
+          missing: ['name', 'phone', 'city'],
+          hasLocation: false,
+          emailToVerify: null,
+          notificationsAnswered: false,
+          hasPet: false,
+          nextStep: 'profile',
+        },
+      },
+    },
+    400: { description: 'Invalid email or code format', examples: { validation: INVALID_EMAIL } },
+    401: {
+      description: 'Wrong or expired code',
+      examples: {
+        wrong: { summary: 'Wrong code', value: error('UNAUTHORIZED', 'Incorrect code', { attemptsLeft: 4 }) },
+        expired: { summary: 'Expired or not requested', value: error('UNAUTHORIZED', 'Code expired or not requested') },
+      },
+    },
+    403: {
+      description: 'A staff account, or a suspended account',
+      examples: {
+        staff: { summary: 'Staff account', value: error('FORBIDDEN', 'Staff accounts sign in with email and password') },
+        suspended: { summary: 'Suspended', value: error('FORBIDDEN', 'This account is suspended') },
+      },
+    },
+    429: { description: 'Too many wrong codes: request a new one', example: error('TOO_MANY_REQUESTS', 'Too many incorrect attempts; request a new code') },
+  },
+});

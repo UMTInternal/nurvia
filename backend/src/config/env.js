@@ -14,6 +14,9 @@ export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   isProd: process.env.NODE_ENV === 'production',
   port: Number(process.env.PORT ?? 4000),
+  // Tests (NODE_ENV=test) skip the rate limiters. RATE_LIMIT_DISABLED=true does the same for the e2e suite and is
+  // ignored in production.
+  skipRateLimit: process.env.NODE_ENV === 'test' || (process.env.NODE_ENV !== 'production' && process.env.RATE_LIMIT_DISABLED === 'true'),
   mongoUri: required('MONGODB_URI'),
   corsOrigins: list(process.env.CORS_ORIGINS, 'http://localhost:5280,http://localhost:5281'),
   publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'http://localhost:4000',

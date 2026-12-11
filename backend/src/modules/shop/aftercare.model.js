@@ -41,6 +41,9 @@ returnSchema.index({ tenant: 1, code: 1 }, { unique: true });
 returnSchema.index({ tenant: 1, user: 1, createdAt: -1 });
 returnSchema.index({ tenant: 1, seller: 1, status: 1, createdAt: -1 });
 returnSchema.index({ tenant: 1, order: 1 });
+// Admin queue counts by status, and returns raised across all sellers in a period.
+returnSchema.index({ tenant: 1, status: 1, createdAt: -1 });
+returnSchema.index({ tenant: 1, createdAt: -1 });
 
 const productReviewSchema = new mongoose.Schema(
   {

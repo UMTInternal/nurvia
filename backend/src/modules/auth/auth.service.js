@@ -1,9 +1,12 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
-import { signAccessToken } from '../../common/auth.js';
-import { badRequest, conflict, forbidden, notFound, tooMany, unauthorized } from '../../common/errors.js';
+import { hasRole, signAccessToken } from '../../common/auth.js';
+import { ADMIN_PANEL_ROLES } from '../../common/roles.js';
+import { badRequest, conflict, forbidden, notFound, tooMany, unauthorized, unavailable } from '../../common/errors.js';
+import { tenantPlugin } from '../../common/tenancy.js';
 import { verifyIdToken } from '../../integrations/identity.js';
 import { checkTwilioCode, deliverOtp, exposesDevCode, fixedDevCode, providerChecksCode, testAccountCode } from '../../integrations/otp.js';
 import { saveFile, sniff } from '../files/file.routes.js';
@@ -14,6 +17,21 @@ import { OtpChallenge, OtpSend, RefreshToken, SignupGrant } from './auth.model.j
 
 const hashOtp = (target, code) => crypto.createHmac('sha256', env.otp.secret).update(`${target}:${code}`).digest('hex');
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+const MAGIC_LINK_TTL_SECONDS = 15 * 60;
+
+const magicLinkTokenSchema = new mongoose.Schema(
+  {
+    email: { type: String, required: true, lowercase: true, trim: true },
+    tokenHash: { type: String, required: true, unique: true },
+    expiresAt: { type: Date, required: true },
+  },
+  { timestamps: true },
+);
+magicLinkTokenSchema.plugin(tenantPlugin);
+magicLinkTokenSchema.index({ tenant: 1, email: 1, createdAt: -1 });
+magicLinkTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const MagicLinkToken = mongoose.models.MagicLinkToken ?? mongoose.model('MagicLinkToken', magicLinkTokenSchema);
 
 function safeEqual(a, b) {
   const left = Buffer.from(a);
@@ -99,6 +117,62 @@ export async function verifyOtp({ phone, code }, meta) {
     return { isNew: true, registrationRequired: true, registrationToken, expiresInSeconds: 600 };
   }
   return signInByContact({ field: 'phone', value: phone }, meta);
+}
+
+// Email sign-in and sign-up. Every address gets a code and the same answer, whether or not it has
+// an account, so this cannot be used to find out who uses Nurvia. The account is looked up only
+// once the code is checked (verifyEmailOtp).
+export function requestEmailOtp({ email }) {
+  return requestOtp({ kind: 'email', target: email, channel: 'email', purpose: 'login' });
+}
+
+// The code signs in the account with this verified email, or creates one (isNew: true), as Google
+// sign-in does; the profile is then completed with PATCH /users/me and /users/me/contact/*.
+// Staff accounts are refused, and only after the code is checked, so a refusal tells nothing to
+// someone who does not read that mailbox.
+export async function verifyEmailOtp({ email, code, termsAccepted }, meta) {
+  await checkOtp(email, code, ['login']);
+  let user = await User.findOne({ email }).select('+passwordHash');
+  if (user?.passwordHash || hasRole(user, ...ADMIN_PANEL_ROLES)) throw forbidden('Staff accounts sign in with email and password');
+  const isNew = !user;
+  if (!user) user = new User({ email });
+  return startSession(user, meta, { isNew, termsAccepted });
+}
+
+// Issues a single-use 15-minute magic link token stored as SHA-256 hash, with the same response
+// regardless of whether the email already belongs to an account (anti-enumeration).
+export async function requestEmailMagicLink({ email }) {
+  if (env.isProd) throw unavailable('Email sign-in links cannot be sent yet');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashToken(token);
+  await MagicLinkToken.deleteMany({ email });
+  await MagicLinkToken.create({
+    email,
+    tokenHash,
+    expiresAt: new Date(Date.now() + MAGIC_LINK_TTL_SECONDS * 1000),
+  });
+  const devLink = `${env.webBaseUrl}/auth/magic-link?token=${encodeURIComponent(token)}`;
+  if (env.nodeEnv === 'development') console.info(`[magic-link:email] ${email}\n${devLink}`);
+  return {
+    sent: true,
+    expiresInSeconds: MAGIC_LINK_TTL_SECONDS,
+    ...(!env.isProd && { devToken: token, devLink }),
+  };
+}
+
+// Atomically consumes a magic link token and signs in or creates a pet_parent account.
+// Staff accounts are refused only after the token is consumed.
+export async function verifyEmailMagicLink({ token, termsAccepted }, meta) {
+  const tokenHash = hashToken(token);
+  const record = await MagicLinkToken.findOneAndDelete({ tokenHash, expiresAt: { $gt: new Date() } });
+  if (!record) throw unauthorized('Sign-in link expired or already used');
+  let user = await User.findOne({ email: record.email }).select('+passwordHash');
+  if (user?.passwordHash || hasRole(user, ...ADMIN_PANEL_ROLES)) {
+    throw forbidden('Staff accounts sign in with email and password');
+  }
+  const isNew = !user;
+  if (!user) user = new User({ email: record.email });
+  return startSession(user, meta, { isNew, termsAccepted });
 }
 
 // Completes registration only with the one-time grant issued after phone verification.

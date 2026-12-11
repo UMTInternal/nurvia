@@ -11,11 +11,16 @@ import { attachmentsFor } from '../files/file.routes.js';
 import { VisitReport } from '../operations/operations.model.js';
 import { getPlatform } from '../platform/platform.service.js';
 import { careStatus } from './care.js';
-import { Breed, HealthRecord, Pet, RECORD_TYPES, REMINDER_KINDS, Reminder, SPECIES } from './pet.model.js';
+import { Breed, DIARY_CATEGORIES, DIARY_MOODS, HealthRecord, Pet, PetDiary, RECORD_TYPES, REMINDER_KINDS, Reminder, SPECIES } from './pet.model.js';
 
 const router = Router();
 router.use(authenticate);
 const DAY = 86_400_000;
+
+const stringList = z.union([
+  z.array(z.string().trim().max(120)).max(30),
+  z.string().trim().max(1000).transform((s) => (s ? s.split(',').map((v) => v.trim()).filter(Boolean) : [])),
+]);
 
 const petBody = {
   name: z.string().trim().min(1).max(60),
@@ -32,6 +37,11 @@ const petBody = {
   allergies: z.array(z.string().max(80)).max(30).optional(),
   conditions: z.array(z.string().max(120)).max(30).optional(),
   behaviour: z.string().max(1000).optional(),
+  temperament: stringList.optional(),
+  coatGroomingNeeds: stringList.optional(),
+  handlingPrecautions: z.union([z.string().trim().max(1000), z.array(z.string().trim().max(120)).max(30)]).optional(),
+  behaviourTags: stringList.optional(),
+  medConditionsHistory: stringList.optional(),
   emergencyNotes: z.string().max(1000).optional(),
   emergencyContact: z.object({ name: z.string().trim().max(120).optional(), phone: z.string().trim().max(20).optional() }).optional(),
   notes: z.string().max(2000).optional(),
@@ -201,6 +211,100 @@ router.get('/:petId/visits', validate({ params: { petId: objectId }, query: page
 // records; it is also the authorised context an AI assistant answers from.
 router.get('/:id/care-status', validate(), async (req, res) => {
   res.json(await careStatus(await ownPet(req)));
+});
+
+// Per-pet PetCare Dashboard: 4 counters and 6 care modules.
+router.get('/:petId/care-dashboard', validate({ params: { petId: objectId } }), async (req, res) => {
+  const pet = await ownPet(req);
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const [status, healthRecords, medicationRecords, verifiedCount, vetVisitCount, medReminders, upcomingVaccines, bookingRequests, upcomingBookings, diaryCount, recentDiary, waterEntries] = await Promise.all([
+    careStatus(pet),
+    HealthRecord.countDocuments({ pet: pet._id }),
+    HealthRecord.countDocuments({ pet: pet._id, type: { $in: ['medication', 'prescription'] } }),
+    HealthRecord.countDocuments({ pet: pet._id, source: 'clinic' }),
+    HealthRecord.countDocuments({ pet: pet._id, type: 'vet_visit' }),
+    Reminder.countDocuments({ pet: pet._id, kind: 'medication', completedAt: null }),
+    Reminder.countDocuments({ pet: pet._id, kind: 'vaccination', completedAt: null }),
+    Booking.countDocuments({ pet: pet._id, user: req.user._id }),
+    Booking.countDocuments({ pet: pet._id, user: req.user._id, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gte: new Date() } }),
+    PetDiary.countDocuments({ pet: pet._id }),
+    PetDiary.find({ pet: pet._id }).sort({ entryAt: -1, createdAt: -1 }).limit(5).lean(),
+    PetDiary.find({ pet: pet._id, $or: [{ category: 'water' }, { waterMl: { $gt: 0 } }] }).sort({ entryAt: -1 }).limit(20).lean(),
+  ]);
+  const todayMl = waterEntries.filter((e) => new Date(e.entryAt) >= startOfDay).reduce((sum, e) => sum + (e.waterMl ?? 0), 0);
+  res.json({
+    pet: {
+      _id: pet._id,
+      name: pet.name,
+      species: pet.species,
+      breed: pet.breed ?? null,
+      photo: pet.photo?.url ?? null,
+    },
+    counters: {
+      medicationRecords,
+      upcomingVaccines,
+      healthRecords,
+      bookingRequests,
+    },
+    modules: {
+      careLog: { count: diaryCount, latestAt: recentDiary[0]?.entryAt ?? null },
+      waterCare: { entriesCount: waterEntries.length, todayMl, latestMl: waterEntries[0]?.waterMl ?? null },
+      vaxTrack: { coreVaccines: status.coreVaccines, deworming: status.deworming },
+      healthVault: { totalRecords: healthRecords, verifiedCount },
+      mediTrack: { medicationRecords, activeReminders: medReminders },
+      consultations: { totalBookings: bookingRequests, upcomingCount: upcomingBookings, vetVisits: vetVisitCount },
+    },
+    careStatus: status,
+    recentDiary,
+  });
+});
+
+// ---- Pet Diary ----
+
+const diaryBody = {
+  title: z.string().trim().min(1).max(160),
+  note: z.string().trim().max(4000).optional(),
+  content: z.string().trim().max(4000).optional(),
+  category: z.enum(DIARY_CATEGORIES).optional(),
+  mood: z.enum(DIARY_MOODS).optional(),
+  entryAt: z.coerce.date().optional(),
+  date: z.coerce.date().optional(),
+  waterMl: z.number().min(0).max(20000).optional(),
+  tags: z.array(z.string().trim().max(40)).max(20).optional(),
+  attachmentFileIds: z.array(objectId).max(5).optional(),
+};
+
+router.get(
+  '/:petId/diary',
+  validate({ params: { petId: objectId }, query: { ...pageQuery, category: z.enum(DIARY_CATEGORIES).optional() } }),
+  async (req, res) => {
+    const pet = await ownPet(req);
+    const { page, limit, category } = req.valid.query;
+    res.json(await paginate(PetDiary, { pet: pet._id, ...(category && { category }) }, { page, limit, sort: { entryAt: -1, createdAt: -1 } }));
+  },
+);
+
+router.post('/:petId/diary', validate({ params: { petId: objectId }, body: diaryBody }), async (req, res) => {
+  const pet = await ownPet(req);
+  const { content, date, attachmentFileIds, ...rest } = req.valid.body;
+  const attachments = attachmentFileIds ? await attachmentsFor(req.user._id, attachmentFileIds, ['health_record', 'pet_photo']) : [];
+  const entry = await PetDiary.create({
+    ...rest,
+    note: rest.note ?? content,
+    entryAt: rest.entryAt ?? date ?? new Date(),
+    attachments,
+    pet: pet._id,
+    owner: req.user._id,
+  });
+  res.status(201).json(entry);
+});
+
+router.delete('/:petId/diary/:diaryId', validate({ params: { petId: objectId, diaryId: objectId } }), async (req, res) => {
+  await ownPet(req);
+  const result = await PetDiary.deleteOne({ _id: req.valid.params.diaryId, pet: req.valid.params.petId, owner: req.user._id });
+  if (!result.deletedCount) throw notFound('Diary entry');
+  res.status(204).end();
 });
 
 // Pets are archived rather than deleted so their health history is not lost by accident.

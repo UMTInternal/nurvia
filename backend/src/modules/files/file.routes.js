@@ -70,7 +70,7 @@ router.get('/:id', authenticate, validate(), async (req, res) => {
   if (file.visibility === 'public') return res.redirect(file.url);
 
   const isOwner = String(file.owner) === String(req.user._id);
-  const isKycReviewer = file.purpose === 'vendor_kyc' && can(req.user, PERMISSIONS.VENDORS_READ);
+  const isKycReviewer = ['vendor_kyc', 'seller_kyc'].includes(file.purpose) && can(req.user, PERMISSIONS.VENDORS_READ);
   if (!isOwner && !isKycReviewer) throw forbidden();
 
   res.set('Cache-Control', 'private, no-store');

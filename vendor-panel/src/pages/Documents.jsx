@@ -139,6 +139,7 @@ export default function Documents() {
           ) : (
             <p className="small muted">Your KYC is approved. To change these documents, contact Nurvia partner support.</p>
           )}
+          {done && <div className="notice small">Submitted. We will notify you as soon as the review is done.</div>}
           <ErrorNote error={error} />
         </section>
       ) : (

@@ -9,6 +9,9 @@ import { PERMISSIONS } from '../../common/roles.js';
 import { objectId, pageQuery, validate } from '../../common/validate.js';
 import { audit } from '../audit/audit.model.js';
 import { attachmentsFor } from '../files/file.routes.js';
+import { LoyaltyEntry } from '../loyalty/loyalty.model.js';
+import { movePoints } from '../loyalty/loyalty.service.js';
+import { User } from '../users/user.model.js';
 import { notify } from '../notifications/notify.js';
 import { Vendor } from '../vendors/vendor.model.js';
 import { Category } from '../categories/category.model.js';
@@ -194,6 +197,16 @@ async function restock(items, { ref, by }) {
   for (const { product, sku, qty } of items) await changeStock({ product, sku, delta: qty, reason: 'return_restock', ref, by });
 }
 
+// Points earned when the order was delivered come back off in proportion to the refund (never below zero).
+async function reverseEarnedPoints(order, refundPaise, returnCode) {
+  const earned = await LoyaltyEntry.findOne({ user: order.user, reason: 'order_delivered', ref: order._id }).select('points').lean();
+  const total = order.pricing.totalPaise;
+  if (!earned?.points || !total || refundPaise <= 0) return;
+  const owner = await User.findById(order.user).select('loyaltyPoints').lean();
+  const points = Math.min(Math.floor((earned.points * Math.min(refundPaise, total)) / total), owner?.loyaltyPoints ?? 0);
+  await movePoints(order.user, -points, { reason: 'earn_reversed', refType: 'shop_order', ref: order._id, note: `Return ${returnCode}` }).catch((err) => console.error('[loyalty]', err));
+}
+
 async function decide(req, ret, { action, note, restock: putBack }, { staff = false } = {}) {
   const rule = DECISIONS[action];
   if (![...rule.from, ...(staff ? rule.staffFrom ?? [] : [])].includes(ret.status)) throw conflict(`Cannot ${action.replace(/_/g, ' ')} a return that is ${ret.status}`);
@@ -213,6 +226,7 @@ async function decide(req, ret, { action, note, restock: putBack }, { staff = fa
       order.payment.refundedPaise = (order.payment.refundedPaise ?? 0) + amount;
     }
     await order.save();
+    await reverseEarnedPoints(order, amount, ret.code);
   }
   if (action === 'mark_received' && putBack && !ret.restocked) {
     await restock(ret.items, { ref: ret.code, by: req.user._id });

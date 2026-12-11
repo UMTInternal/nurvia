@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { requirePermission } from '../../common/auth.js';
 import { badRequest, notFound } from '../../common/errors.js';
@@ -6,6 +7,7 @@ import { paginate } from '../../common/paginate.js';
 import { PERMISSIONS, ROLES } from '../../common/roles.js';
 import { objectId, pageQuery, validate } from '../../common/validate.js';
 import { AuditLog, audit, verifyAuditChain } from '../audit/audit.model.js';
+import { DELIVERY_CHANNELS, DELIVERY_LOG_DAYS, DELIVERY_STATUSES, DeliveryLog, SKIP_REASONS } from '../notifications/delivery-log.model.js';
 import { Announcement } from '../notifications/notification.model.js';
 import { notify } from '../notifications/notify.js';
 import { clearTenantCache } from '../tenants/resolve-tenant.js';
@@ -63,6 +65,74 @@ router.post(
     res.status(201).json(announcement);
   },
 );
+
+// ---- Delivery status ----
+
+// What is known about each push: accepted or refused by the provider, or not sent and why.
+// FCM reports no delivery to the phone, so there is no "delivered" status.
+router.get(
+  '/announcements/delivery-log',
+  requirePermission(PERMISSIONS.ANNOUNCEMENTS_SEND),
+  validate({
+    query: {
+      ...pageQuery,
+      channel: z.enum(DELIVERY_CHANNELS).optional(),
+      status: z.enum(DELIVERY_STATUSES).optional(),
+      reason: z.enum(SKIP_REASONS).optional(),
+      errorCode: z.string().max(80).optional(),
+      type: z.string().max(60).optional(),
+      user: objectId.optional(),
+      announcement: objectId.optional(),
+      from: z.coerce.date().optional(),
+      to: z.coerce.date().optional(),
+    },
+  }),
+  async (req, res) => {
+    const { page, limit, from, to, ...match } = req.valid.query;
+    const filter = Object.fromEntries(Object.entries(match).filter(([, value]) => value !== undefined));
+    if (from || to) filter.createdAt = { ...(from && { $gte: from }), ...(to && { $lte: to }) };
+    res.json(await paginate(DeliveryLog, filter, { page, limit, populate: { path: 'user', select: 'name' } }));
+  },
+);
+
+// Totals for one announcement, counted from the log. `logged` can be below recipientCount if
+// the announcement is older than the retention period or a log write failed.
+router.get('/announcements/:id/delivery', requirePermission(PERMISSIONS.ANNOUNCEMENTS_SEND), validate(), async (req, res) => {
+  const announcement = await Announcement.findById(req.valid.params.id).lean();
+  if (!announcement) throw notFound('Announcement');
+
+  const groups = await DeliveryLog.aggregate([
+    { $match: { announcement: new mongoose.Types.ObjectId(announcement._id) } },
+    {
+      $group: {
+        _id: { channel: '$channel', status: '$status', reason: '$reason', errorCode: '$errorCode' },
+        recipients: { $sum: 1 },
+        devices: { $sum: '$devices' },
+        acceptedDevices: { $sum: '$acceptedDevices' },
+      },
+    },
+  ]);
+
+  const channels = Object.fromEntries(
+    DELIVERY_CHANNELS.map((channel) => [
+      channel,
+      { ...Object.fromEntries(DELIVERY_STATUSES.map((s) => [s, 0])), devices: 0, acceptedDevices: 0, skipReasons: {}, errorCodes: {} },
+    ]),
+  );
+  let logged = 0;
+  for (const { _id, recipients, devices, acceptedDevices } of groups) {
+    const totals = channels[_id.channel];
+    logged += recipients;
+    totals[_id.status] += recipients;
+    totals.devices += devices;
+    totals.acceptedDevices += acceptedDevices;
+    if (_id.reason) totals.skipReasons[_id.reason] = (totals.skipReasons[_id.reason] ?? 0) + recipients;
+    // Recipients with at least one device error with this code, including those another device reached.
+    if (_id.errorCode) totals.errorCodes[_id.errorCode] = (totals.errorCodes[_id.errorCode] ?? 0) + recipients;
+  }
+
+  res.json({ announcementId: announcement._id, recipientCount: announcement.recipientCount ?? null, logged, retentionDays: DELIVERY_LOG_DAYS, channels });
+});
 
 // ---- Audit log ----
 

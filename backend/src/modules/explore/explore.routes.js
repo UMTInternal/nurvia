@@ -310,10 +310,17 @@ router.get('/', optionalAuth, validate({ query: placeQuery }), async (req, res) 
   const place = await resolvePlace(req.valid.query, req.user?._id);
   const near = place.lat !== undefined;
   const within = (km) => near && { $geoWithin: { $centerSphere: [[place.lng, place.lat], km / 6378.1] } };
+  const inCity = place.city ? { city: { $regex: `^${escapeRegex(place.city)}$`, $options: 'i' } } : undefined;
   const [shops, dogs, adoptions, marketplace] = await Promise.all([
     Vendor.countDocuments({ status: 'active', 'store.type': { $in: STORE_TYPES }, ...(near && { location: within(DEFAULT_RADIUS_KM) }) }),
     CommunityDog.countDocuments({ status: 'visible', draft: { $ne: true }, ...(near && { location: within(DEFAULT_RADIUS_KM) }) }),
-    AdoptionListing.countDocuments({ status: 'open', ...(near ? { location: within(25) } : place.city && { city: { $regex: `^${escapeRegex(place.city)}$`, $options: 'i' } }) }),
+    // A listing without a map pin counts by its city.
+    AdoptionListing.countDocuments({
+      status: 'open',
+      ...(near
+        ? { $or: [{ location: within(25) }, ...(inCity ? [{ 'location.coordinates': { $exists: false }, ...inCity }] : [])] }
+        : inCity),
+    }),
     moduleAvailability('marketplace', near ? { lat: place.lat, lng: place.lng } : { city: place.city }),
   ]);
   res.json({ location: placeOut(place), nearby: { shops, communityDogs: dogs, adoptions }, marketplace });

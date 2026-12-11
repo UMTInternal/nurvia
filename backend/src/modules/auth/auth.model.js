@@ -8,7 +8,8 @@ const otpChallengeSchema = new mongoose.Schema(
     // Absent when the OTP provider (Twilio Verify) generated the code and checks it.
     codeHash: { type: String, required: function () { return !this.providerChecked; } },
     providerChecked: { type: Boolean, default: false },
-    // signup: verify a new phone before registration. login: verify a registered phone.
+    // signup: verify a new phone before registration. login: verify a registered phone, or an email
+    // to sign in or sign up with (the account is looked up only once the code is checked).
     // contact: adding a number or email to a signed-in account; it never signs anyone in.
     purpose: { type: String, enum: ['signup', 'login', 'contact'], default: 'login' },
     attempts: { type: Number, default: 0 },

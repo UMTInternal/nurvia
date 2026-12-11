@@ -18,12 +18,12 @@ import { aftercareRouter, sellerReturnsRouter } from './aftercare.routes.js';
 import cartRouter from './cart.routes.js';
 import { sellerInventoryRouter } from './inventory.routes.js';
 import { assertPlanFeature, assertWithinPlan } from '../plans/subscription.service.js';
-import { FULFILMENT_METHODS, LIFE_STAGES, MAX_OPTIONS, MAX_VARIANTS, ORDER_STATUSES, PET_TYPES, Product, ShopOrder } from './shop.model.js';
+import { DIET_PREFERENCES, FULFILMENT_METHODS, LIFE_STAGES, MAX_OPTIONS, MAX_VARIANTS, ORDER_STATUSES, PET_TYPES, PRODUCT_FOCUSES, Product, ShopOrder } from './shop.model.js';
 import { advanceFulfilment, cancelLines, ensureFulfilments, fulfilmentOf, liveSellerIds, nextStatuses, placeOrder, quote, shownProducts } from './shop.service.js';
 
 const router = Router();
 
-export const CARD_FIELDS = 'name slug brand images art pricePaise mrpPaise discountPct inStock ratingAvg ratingCount petTypes lifeStages variants.sku variants.label variants.pricePaise variants.mrpPaise variants.stock category';
+export const CARD_FIELDS = 'name slug brand images art pricePaise mrpPaise discountPct inStock ratingAvg ratingCount petTypes lifeStages allergens ingredients productFocus dietPreference approvalStatus addons variants.sku variants.label variants.pricePaise variants.mrpPaise variants.stock category';
 
 export const SORTS = {
   popular: { soldCount: -1, ratingAvg: -1, _id: 1 },
@@ -77,6 +77,11 @@ router.get(
       pet: z.enum(PET_TYPES).optional(),
       lifeStage: z.enum(LIFE_STAGES).optional(),
       brand: z.string().max(80).optional(),
+      ingredient: z.string().trim().max(80).optional(),
+      excludeAllergen: z.string().trim().max(120).optional(),
+      excludeIngredient: z.string().trim().max(120).optional(),
+      productFocus: z.enum([...PRODUCT_FOCUSES, 'any']).optional(),
+      dietPreference: z.enum(DIET_PREFERENCES).optional(),
       minPrice: z.coerce.number().int().min(0).optional(), // rupees
       maxPrice: z.coerce.number().int().min(0).optional(),
       inStock: z.enum(['true']).optional(),
@@ -86,8 +91,13 @@ router.get(
     },
   }),
   async (req, res) => {
-    const { page, limit, q, category, pet, lifeStage, brand, minPrice, maxPrice, inStock, sort, seller } = req.valid.query;
-    const filter = await shownProducts();
+    const {
+      page, limit, q, category, pet, lifeStage, brand,
+      ingredient, excludeAllergen, excludeIngredient, productFocus, dietPreference,
+      minPrice, maxPrice, inStock, sort, seller,
+    } = req.valid.query;
+    const filter = await shownProducts({ approvalStatus: { $nin: ['pending', 'rejected'] } });
+    const and = [];
     if (seller) {
       if (!filter.seller.$in.some((id) => String(id) === seller)) return res.json({ items: [], page, limit, total: 0, pages: 0 });
       filter.seller = seller;
@@ -99,11 +109,29 @@ router.get(
     }
     if (q) {
       const pattern = { $regex: escapeRegex(q), $options: 'i' };
-      filter.$or = [{ name: pattern }, { brand: pattern }, { tags: q.toLowerCase() }];
+      and.push({ $or: [{ name: pattern }, { brand: pattern }, { tags: q.toLowerCase() }, { ingredients: pattern }] });
     }
+    if (ingredient) {
+      const pattern = { $regex: escapeRegex(ingredient), $options: 'i' };
+      and.push({ $or: [{ ingredients: pattern }, { name: pattern }, { tags: pattern }] });
+    }
+    const splitTerms = (v) => (v ? v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : []);
+    const excludedAllergens = splitTerms(excludeAllergen);
+    if (excludedAllergens.length) {
+      const exRegex = new RegExp(`(${excludedAllergens.map(escapeRegex).join('|')})`, 'i');
+      and.push({ allergens: { $not: exRegex } });
+    }
+    const excludedIngredients = splitTerms(excludeIngredient);
+    if (excludedIngredients.length) {
+      const exRegex = new RegExp(`(${excludedIngredients.map(escapeRegex).join('|')})`, 'i');
+      and.push({ ingredients: { $not: exRegex }, allergens: { $not: exRegex } });
+    }
+    if (and.length) filter.$and = and;
     if (pet) filter.petTypes = pet;
     if (lifeStage) filter.lifeStages = { $in: [lifeStage, 'all'] };
     if (brand) filter.brand = brand;
+    if (productFocus && productFocus !== 'any') filter.productFocus = productFocus;
+    if (dietPreference && dietPreference !== 'any') filter.dietPreference = dietPreference;
     if (inStock) filter.inStock = true;
     if (minPrice != null || maxPrice != null) {
       filter.pricePaise = { ...(minPrice != null && { $gte: minPrice * 100 }), ...(maxPrice != null && { $lte: maxPrice * 100 }) };
@@ -252,6 +280,10 @@ export const productBody = {
   petTypes: z.array(z.enum(PET_TYPES)).max(5).optional(),
   lifeStages: z.array(z.enum(LIFE_STAGES)).max(4).optional(),
   allergens: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  ingredients: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  productFocus: z.enum(PRODUCT_FOCUSES).optional(),
+  dietPreference: z.enum(DIET_PREFERENCES).optional(),
+  addons: z.array(z.object({ name: z.string().trim().min(1).max(80), pricePaise: z.number().int().min(0), active: z.boolean().optional() })).max(20).optional(),
   weightGrams: z.number().int().min(0).max(1_000_000).optional(),
   returnable: z.boolean().optional(),
   options: z.array(z.string().trim().min(1).max(30)).max(MAX_OPTIONS).optional(),
@@ -296,6 +328,7 @@ export async function productFields(userId, { categoryId, imageFileIds, variants
     }
   }
   if (fields.allergens) fields.allergens = [...new Set(fields.allergens.map((a) => a.toLowerCase()))];
+  if (fields.ingredients) fields.ingredients = [...new Set(fields.ingredients.map((i) => i.toLowerCase()))];
   if (imageFileIds) fields.images = await attachmentsFor(userId, imageFileIds, ['vendor_photo']);
   return fields;
 }

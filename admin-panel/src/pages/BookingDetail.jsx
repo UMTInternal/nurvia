@@ -1,13 +1,68 @@
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useSession } from '../session.jsx';
 import { Badge, ErrorNote, Table, formatDate, formatRupees, useApi, useConfirm } from '../ui.jsx';
+
+// Refund dialog: blank amount refunds everything paid; otherwise a partial amount in rupees.
+function RefundDialog({ booking, onClose, onDone }) {
+  const ref = useRef(null);
+  const paid = booking.payment.amountPaise;
+  const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => ref.current?.showModal(), []);
+  const paise = amount === '' ? undefined : Math.round(Number(amount) * 100);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (paise !== undefined && !(paise > 0 && paise <= paid)) return setError(new Error(`Enter an amount above ₹0 and up to ${formatRupees(paid)}`));
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(`/admin/bookings/${booking._id}/actions`, { action: 'refund', reason: reason.trim(), ...(paise !== undefined && paise < paid && { amountPaise: paise }) });
+      ref.current.close();
+      onDone();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog ref={ref} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <h2>Refund {paise ? formatRupees(Math.min(paise, paid)) : formatRupees(paid)}?</h2>
+        <p className="muted">Leave the amount empty to refund the full {formatRupees(paid)} paid. This cannot be undone.</p>
+        <label className="field">
+          Partial refund amount in ₹ (optional, up to {formatRupees(paid)})
+          <input type="number" min="0.01" max={paid / 100} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </label>
+        <label className="field">
+          Reason
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} required minLength={3} maxLength={500} />
+        </label>
+        <ErrorNote error={error} />
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" onClick={() => ref.current.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="danger" disabled={busy}>
+            Issue refund
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
 
 export default function BookingDetail() {
   const { id } = useParams();
   const { data: b, error, reload } = useApi(`/admin/bookings/${id}`);
   const { can } = useSession();
   const [confirm, dialog] = useConfirm();
+  const [refunding, setRefunding] = useState(false);
   if (error) return <ErrorNote error={error} />;
   if (!b) return <div className="muted">Loading…</div>;
 
@@ -28,6 +83,7 @@ export default function BookingDetail() {
   return (
     <div className="stack">
       {dialog}
+      {refunding && <RefundDialog booking={b} onClose={() => setRefunding(false)} onDone={reload} />}
       <div className="page-head">
         <div>
           <Link to="/bookings" className="small">
@@ -56,13 +112,7 @@ export default function BookingDetail() {
             {canRefund && (
               <button
                 className="danger"
-                onClick={() =>
-                  act('refund', {
-                    title: `Refund ${formatRupees(b.payment?.amountPaise)}?`,
-                    message: 'The full amount paid goes back to the customer. This cannot be undone.',
-                    confirmLabel: 'Issue refund',
-                  })
-                }
+                onClick={() => setRefunding(true)}
               >
                 Refund
               </button>

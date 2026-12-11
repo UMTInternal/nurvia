@@ -6,7 +6,8 @@ import { env } from '../../config/env.js';
 import { authenticate } from '../../common/auth.js';
 import { badRequest } from '../../common/errors.js';
 import { indianMobile, validate } from '../../common/validate.js';
-import { otpRequestDoc, otpVerifyDoc, registerDoc } from './auth.docs.js';
+import { apiDoc } from '../../docs/api-doc.js';
+import { emailOtpRequestDoc, emailOtpVerifyDoc, otpRequestDoc, otpVerifyDoc, registerDoc } from './auth.docs.js';
 import * as auth from './auth.service.js';
 
 const router = Router();
@@ -14,7 +15,7 @@ const router = Router();
 // Per-IP limits; the per-number resend cooldown in the service is the other half of OTP abuse protection.
 // The in-memory store is per process: use a shared store (e.g. Redis) once running several instances.
 const limiter = (limit) =>
-  rateLimit({ windowMs: 15 * 60 * 1000, limit, standardHeaders: 'draft-7', legacyHeaders: false, skip: () => env.nodeEnv === 'test' });
+  rateLimit({ windowMs: 15 * 60 * 1000, limit, standardHeaders: 'draft-7', legacyHeaders: false, skip: () => env.skipRateLimit });
 // Strict in production; development/testing from one device would otherwise lock itself out in minutes.
 export const otpLimiter = limiter(env.isProd ? 10 : 200);
 const loginLimiter = limiter(env.isProd ? 20 : 200);
@@ -82,6 +83,55 @@ router.post('/otp/request', otpRequestDoc, otpLimiter, validate({ body: { phone:
 router.post('/otp/verify', otpVerifyDoc, otpLimiter, validate({ body: { phone: indianMobile, code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code') } }), async (req, res) => {
   res.json(await auth.verifyOtp(req.valid.body, meta(req)));
 });
+
+const email = z.string().trim().max(254).email().toLowerCase();
+const code = z.string().regex(/^\d{6}$/, 'Enter the 6-digit code');
+
+// Sign in or sign up with a code sent to an email. The same answer for every address.
+router.post('/email/otp/request', emailOtpRequestDoc, otpLimiter, validate({ body: { email } }), async (req, res) => {
+  res.json(await auth.requestEmailOtp(req.valid.body));
+});
+
+// Signs in the account with this email, or creates one (isNew: true). Staff accounts are refused.
+router.post('/email/otp/verify', emailOtpVerifyDoc, otpLimiter, validate({ body: { email, code, acceptTerms } }), async (req, res) => {
+  const { acceptTerms: termsAccepted, ...body } = req.valid.body;
+  res.json(await auth.verifyEmailOtp({ ...body, termsAccepted }, meta(req)));
+});
+
+const magicToken = z.string().trim().min(20).max(200);
+
+// Sign in or sign up with a single-use magic link sent to an email. Same response for every address.
+router.post(
+  '/email/magic-link/request',
+  apiDoc({ summary: 'Send a single-use sign-in link to an email address' }),
+  otpLimiter,
+  validate({ body: { email } }),
+  async (req, res) => {
+    res.json(await auth.requestEmailMagicLink(req.valid.body));
+  },
+);
+
+router.post(
+  '/email/magic-link/verify',
+  apiDoc({ summary: 'Verify an email magic-link token and open a session' }),
+  otpLimiter,
+  validate({ body: { token: magicToken, acceptTerms } }),
+  async (req, res) => {
+    const { token, acceptTerms: termsAccepted } = req.valid.body;
+    res.json(await auth.verifyEmailMagicLink({ token, termsAccepted }, meta(req)));
+  },
+);
+
+router.get(
+  '/email/magic-link/verify',
+  apiDoc({ summary: 'Verify an email magic-link token via query string and open a session' }),
+  otpLimiter,
+  validate({ query: { token: magicToken, acceptTerms: formBool.optional() } }),
+  async (req, res) => {
+    const { token, acceptTerms: termsAccepted } = req.valid.query;
+    res.json(await auth.verifyEmailMagicLink({ token, termsAccepted }, meta(req)));
+  },
+);
 
 // The app signs in with the Google / Apple SDK and sends the ID token it got back.
 // Apple gives the user's name to the app only on the first sign-in, so pass it as `name`.

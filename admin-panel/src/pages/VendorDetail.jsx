@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useSession } from '../session.jsx';
@@ -13,12 +13,141 @@ const ACTIONS = {
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const SLA_HOURS = 24;
 
+// A modal form for staff edits. Only changed fields are sent, with the required audit reason.
+function EditModal({ title, fields, initial, toBody, onSave, onClose }) {
+  const ref = useRef(null);
+  const [values, setValues] = useState(initial);
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => ref.current?.showModal(), []);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const changed = fields.filter((f) => values[f.key] !== initial[f.key]).map((f) => f.key);
+    if (!changed.length) return setError(new Error('Nothing changed'));
+    setBusy(true);
+    setError(null);
+    try {
+      const body = toBody(values, changed);
+      if (!Object.keys(body).length) return setError(new Error('Nothing changed'));
+      await onSave({ ...body, reason: reason.trim() });
+      ref.current.close();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog ref={ref} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <h2>{title}</h2>
+        {fields.map((f) =>
+          f.type === 'checkbox' ? (
+            <label key={f.key} className="row small">
+              <input type="checkbox" checked={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.checked }))} /> {f.label}
+            </label>
+          ) : (
+            <label key={f.key} className="field">
+              {f.label}
+              {f.type === 'textarea' ? (
+                <textarea value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} maxLength={f.max} />
+              ) : (
+                <input type={f.type ?? 'text'} value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} required={f.required} minLength={f.min} maxLength={f.max} step={f.step} />
+              )}
+            </label>
+          ),
+        )}
+        <label className="field">
+          Reason (kept in the audit log)
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} required minLength={3} maxLength={500} />
+        </label>
+        <ErrorNote error={error} />
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" onClick={() => ref.current.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            Save
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+const vendorFields = (v) => [
+  { key: 'businessName', label: 'Business name', required: true, min: 2, max: 120 },
+  { key: 'description', label: 'Description', type: 'textarea', max: 2000 },
+  { key: 'phone', label: 'Phone', max: 20 },
+  { key: 'email', label: 'Email', type: 'email', required: Boolean(v.email) },
+  { key: 'line1', label: 'Address line 1', required: true, max: 200 },
+  { key: 'line2', label: 'Address line 2', max: 200 },
+  { key: 'city', label: 'City', required: true, max: 80 },
+  { key: 'state', label: 'State', max: 80 },
+  { key: 'pincode', label: 'Pincode (6 digits)', max: 6 },
+  { key: 'slotCapacity', label: 'Concurrent bookings per slot (1-50)', type: 'number' },
+  { key: 'homeVisits', label: 'Offers home visits', type: 'checkbox' },
+];
+const SERVICE_FIELDS = [
+  { key: 'name', label: 'Name', required: true, max: 120 },
+  { key: 'description', label: 'Description', type: 'textarea', max: 1000 },
+  { key: 'price', label: 'Price (₹)', type: 'number', step: '0.01', required: true },
+  { key: 'durationMin', label: 'Duration (minutes, 5-1440)', type: 'number', required: true },
+  { key: 'active', label: 'Active (visible and bookable)', type: 'checkbox' },
+];
+const vendorValues = (v) => ({
+  businessName: v.businessName ?? '',
+  description: v.description ?? '',
+  phone: v.phone ?? '',
+  email: v.email ?? '',
+  line1: v.address?.line1 ?? '',
+  line2: v.address?.line2 ?? '',
+  city: v.address?.city ?? '',
+  state: v.address?.state ?? '',
+  pincode: v.address?.pincode ?? '',
+  slotCapacity: String(v.slotCapacity ?? 1),
+  homeVisits: Boolean(v.homeVisits),
+});
+const serviceValues = (s) => ({
+  name: s.name ?? '',
+  description: s.description ?? '',
+  price: String(s.pricePaise / 100),
+  durationMin: String(s.durationMin),
+  active: Boolean(s.active),
+});
+const ADDRESS_KEYS = ['line1', 'line2', 'city', 'state', 'pincode'];
+const vendorBody = (values, changed, initial) => {
+  const body = {};
+  for (const k of changed) {
+    if (ADDRESS_KEYS.includes(k)) continue;
+    if (k === 'slotCapacity') body[k] = Number(values[k]);
+    else if (k === 'email') {
+      const email = values.email.trim();
+      if (!email) {
+        if (initial.email) throw new Error('Email cannot be cleared once set; enter a new email address instead');
+        continue;
+      }
+      body.email = email;
+    } else body[k] = values[k];
+  }
+  if (changed.some((k) => ADDRESS_KEYS.includes(k))) {
+    body.address = Object.fromEntries(ADDRESS_KEYS.map((k) => [k, values[k].trim()]).filter(([k, x]) => x || k === 'line1' || k === 'city'));
+  }
+  return body;
+};
+const serviceBody = (values, changed) =>
+  Object.fromEntries(changed.map((k) => [k, k === 'price' ? Math.round(Number(values.price) * 100) : k === 'durationMin' ? Number(values[k]) : values[k]]).map(([k, x]) => [k === 'price' ? 'pricePaise' : k, x]));
+
 export default function VendorDetail() {
   const { id } = useParams();
   const { can } = useSession();
   const { data: v, error, reload } = useApi(`/admin/vendors/${id}`);
   const [confirm, dialog] = useConfirm();
   const [opened, setOpened] = useState(() => new Set());
+  const [editing, setEditing] = useState(null); // { kind: 'vendor' } or { kind: 'service', service }
 
   if (error) return <ErrorNote error={error} />;
   if (!v) return <div className="muted">Loading…</div>;
@@ -74,6 +203,19 @@ export default function VendorDetail() {
       },
     });
 
+  const toggleService = (s) =>
+    confirm({
+      title: `${s.active ? 'Hide' : 'Activate'} ${s.name}?`,
+      message: s.active ? 'Customers can no longer book this service.' : 'Customers can book this service again.',
+      reason: 'required',
+      danger: s.active,
+      confirmLabel: s.active ? 'Hide' : 'Activate',
+      onConfirm: async (reason) => {
+        await api.patch(`/admin/vendors/${id}/services/${s._id}`, { active: !s.active, reason });
+        reload();
+      },
+    });
+
   const actions = ACTIONS[v.status] ?? [];
   const inReview = v.status === 'pending' && v.kyc?.status === 'submitted';
   const docs = v.kyc?.documents ?? [];
@@ -84,6 +226,33 @@ export default function VendorDetail() {
   return (
     <div className="stack">
       {dialog}
+      {editing?.kind === 'vendor' && (
+        <EditModal
+          title="Edit vendor details"
+          fields={vendorFields(v)}
+          initial={vendorValues(v)}
+          toBody={(values, changed) => vendorBody(values, changed, vendorValues(v))}
+          onSave={async (body) => {
+            await api.patch(`/admin/vendors/${id}`, body);
+            reload();
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {editing?.kind === 'service' && (
+        <EditModal
+          key={editing.service._id}
+          title={`Edit service: ${editing.service.name}`}
+          fields={SERVICE_FIELDS}
+          initial={serviceValues(editing.service)}
+          toBody={serviceBody}
+          onSave={async (body) => {
+            await api.patch(`/admin/vendors/${id}/services/${editing.service._id}`, body);
+            reload();
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <div className="page-head">
         <div>
           <Link to="/vendors" className="small">
@@ -96,6 +265,7 @@ export default function VendorDetail() {
         </div>
         {can('vendors.review') && (
           <div className="row">
+            <button onClick={() => setEditing({ kind: 'vendor' })}>Edit vendor details</button>
             {actions.map((a) => (
               <button key={a.action} className={a.danger ? 'danger' : 'primary'} onClick={() => review(a)}>
                 {a.label}
@@ -294,6 +464,19 @@ export default function VendorDetail() {
             { label: 'Duration', num: true, render: (s) => `${s.durationMin} min` },
             { label: 'Price', num: true, render: (s) => formatRupees(s.pricePaise) },
             { label: 'Status', render: (s) => <Badge value={s.active ? 'active' : 'hidden'} /> },
+            ...(can('vendors.review')
+              ? [
+                  {
+                    label: '',
+                    render: (s) => (
+                      <div className="row">
+                        <button onClick={() => setEditing({ kind: 'service', service: s })}>Edit</button>
+                        <button onClick={() => toggleService(s)}>{s.active ? 'Hide' : 'Activate'}</button>
+                      </div>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
         <div className="row" style={{ marginTop: 12 }}>

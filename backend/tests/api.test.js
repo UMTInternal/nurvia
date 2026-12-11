@@ -293,7 +293,7 @@ describe('admin', () => {
     expect(dash.body.payments.refundedPaise).toBe(99900);
     expect(dash.body.topVendors[0]).toMatchObject({ businessName: 'Happy Paws Clinic', bookings: 1 });
     const badges = await admin.http.get('/admin/badges').expect(200);
-    expect(badges.body).toEqual({ vendors: { awaitingApproval: dash.body.vendors.awaitingApproval }, adoption: { awaitingReview: dash.body.adoption.awaitingReview }, reports: { open: dash.body.reports.open } });
+    expect(badges.body).toMatchObject({ vendors: { awaitingApproval: dash.body.vendors.awaitingApproval }, adoption: { awaitingReview: dash.body.adoption.awaitingReview }, reports: { open: dash.body.reports.open } });
     const analytics = await admin.http.get('/admin/analytics').expect(200);
     expect(analytics.body.series.bookings.reduce((n, d) => n + d.count, 0)).toBe(2);
     expect(analytics.body.revenue.reduce((n, d) => n + d.amountPaise, 0)).toBe(99900);

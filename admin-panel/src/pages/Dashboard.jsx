@@ -30,7 +30,11 @@ const METRICS = [
   { key: 'vendors', label: 'Vendor sign-ups', icon: Store, tone: 'teal' },
   { key: 'communityDogs', label: 'Community dogs', icon: Dog, tone: 'amber' },
   { key: 'adoptionListings', label: 'Adoption listings', icon: HeartHandshake, tone: 'rose' },
+  { key: 'shopOrders', label: 'Shop orders', icon: Store, tone: 'teal' },
+  { key: 'shopGmv', label: 'Shop sales (GMV)', icon: Wallet, tone: 'green', money: true },
 ];
+// Metrics whose rows carry money in `amountPaise` and live outside `series`.
+const MONEY_ROWS = { revenue: (a) => a.revenue, shopGmv: (a) => a.shopGmv };
 const KPI_KEYS = ['bookings', 'revenue', 'registrations', 'searches'];
 
 function greeting() {
@@ -55,15 +59,21 @@ function Delta({ current, previous, days }) {
 
 export default function Dashboard() {
   const { session, can } = useSession();
-  const [range, setRange] = useState(30);
+  const [preset, setPreset] = useState(30);
+  const [custom, setCustom] = useState({ from: '', to: '' });
+  // At most 180 days, because the previous period is fetched too and the API allows one year.
+  const rawDays = custom.from && custom.to && custom.from <= custom.to ? Math.round((Date.parse(custom.to) - Date.parse(custom.from)) / 86_400_000) + 1 : null;
+  const customDays = rawDays && rawDays <= 180 ? rawDays : null;
+  const range = customDays ?? preset;
   const [metric, setMetric] = useState('bookings');
   const [asTable, setAsTable] = useState(false);
 
   // Fetch twice the range so the previous period is available for comparison.
   const period = useMemo(() => {
-    const to = new Date();
+    // Custom dates are IST days; the end of the last day is used so it is included.
+    const to = customDays ? new Date(`${custom.to}T23:59:59.999+05:30`) : new Date();
     return { to: to.toISOString(), from: new Date(to.getTime() - (range * 2 - 1) * 86_400_000).toISOString() };
-  }, [range]);
+  }, [range, customDays, custom.to]);
   const { data: d, error } = useApi('/admin/dashboard');
   const { data: analytics, error: analyticsError } = useApi('/admin/analytics', period);
   const { data: latest } = useApi(can('bookings.read') ? '/admin/bookings' : null, { limit: 6 }, { enabled: can('bookings.read') });
@@ -72,8 +82,8 @@ export default function Dashboard() {
     if (!analytics) return null;
     const out = {};
     for (const m of METRICS) {
-      const rows = m.key === 'revenue' ? analytics.revenue : analytics.series[m.key] ?? [];
-      const all = fillDays(rows, analytics.from, analytics.to, m.key === 'revenue' ? 'amountPaise' : 'count');
+      const rows = (MONEY_ROWS[m.key] ? MONEY_ROWS[m.key](analytics) : analytics.series[m.key]) ?? [];
+      const all = fillDays(rows, analytics.from, analytics.to, MONEY_ROWS[m.key] ? 'amountPaise' : 'count');
       const current = all.slice(-range);
       const previous = all.slice(0, all.length - range);
       out[m.key] = {
@@ -118,16 +128,34 @@ export default function Dashboard() {
             {openItems ? `${openItems} item${openItems === 1 ? '' : 's'} need${openItems === 1 ? 's' : ''} your attention today.` : 'Everything is up to date.'}
           </p>
         </div>
-        <div className="segmented" role="group" aria-label="Date range">
-          {RANGES.map((r) => (
-            <button key={r} aria-pressed={range === r} onClick={() => setRange(r)}>
-              {r} days
-            </button>
-          ))}
+        <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="segmented" role="group" aria-label="Date range">
+            {RANGES.map((r) => (
+              <button
+                key={r}
+                aria-pressed={!customDays && preset === r}
+                onClick={() => {
+                  setCustom({ from: '', to: '' });
+                  setPreset(r);
+                }}
+              >
+                {r} days
+              </button>
+            ))}
+          </div>
+          <label className="small">
+            From
+            <input type="date" value={custom.from} max={custom.to || undefined} onChange={(e) => setCustom((c) => ({ ...c, from: e.target.value }))} aria-label="From date" />
+          </label>
+          <label className="small">
+            To
+            <input type="date" value={custom.to} min={custom.from || undefined} onChange={(e) => setCustom((c) => ({ ...c, to: e.target.value }))} aria-label="To date" />
+          </label>
         </div>
       </div>
 
       <ErrorNote error={error ?? analyticsError} />
+      {rawDays > 180 && <div className="notice">Choose a range of at most 180 days.</div>}
 
       <section className="kpis" aria-label="Key metrics">
         {METRICS.filter((m) => KPI_KEYS.includes(m.key)).map((m) => {
@@ -154,6 +182,22 @@ export default function Dashboard() {
           );
         })}
       </section>
+
+      <div className="grid-2">
+        {METRICS.filter((m) => m.key.startsWith('shop')).map((m) => (
+          <section className="card" key={m.key}>
+            <div className="card-head">
+              <h2>{m.label}</h2>
+              <span className="num">{periods ? (m.money ? rupeesCompact : count)(periods[m.key].total) : '—'}</span>
+            </div>
+            {periods ? (
+              <TrendChart days={bucket(periods[m.key].days, range > 45 ? 30 : 60)} label={m.label} format={m.money ? rupeesCompact : count} formatTick={m.money ? (v) => rupeesCompact(v) : countTick} />
+            ) : (
+              <div style={{ height: 250 }} />
+            )}
+          </section>
+        ))}
+      </div>
 
       <div className="dash-grid">
         <section className="card hero-chart">

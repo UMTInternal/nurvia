@@ -1,13 +1,13 @@
 import {
-  AlertTriangle, ArrowRight, BadgeCheck, CalendarClock, Check, Dog, Download, Fingerprint, FlaskConical, HeartHandshake, Hourglass,
-  ShieldAlert, ShieldCheck, Store, UsersRound,
+  AlertTriangle, ArrowRight, BadgeCheck, BellOff, CalendarClock, Check, CreditCard, Dog, Download, Fingerprint,
+  FlaskConical, HeartHandshake, Hourglass, Landmark, ReceiptText, RefreshCw, ShieldAlert, ShieldCheck, Store, UsersRound,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import { DuoIcon } from '../icons.jsx';
 import { useSession } from '../session.jsx';
-import { ErrorNote, LicensePill, ago, formatDate, formatDay, useApi, useConfirm } from '../ui.jsx';
+import { Badge, ErrorNote, LicensePill, ago, formatDate, formatDay, formatRupees, useApi, useConfirm } from '../ui.jsx';
 
 const WINDOWS = [
   ['24h', 'Last 24 hours'],
@@ -19,6 +19,28 @@ const n = (v) => (v ?? 0).toLocaleString('en-IN');
 const pct = (part, whole) => (whole ? `${Math.round((part / whole) * 1000) / 10}%` : '—');
 const months = (m) => (m == null ? null : m < 12 ? `${m} mo` : `${Math.round(m / 12)} yr${m >= 24 ? 's' : ''}`);
 
+const QUICK_NAV = [
+  { to: '/', label: 'Operations Command' },
+  { to: '/ecosystem-detail', label: 'Detailed platform overview' },
+  { to: '/vendors', label: 'Vendor verification' },
+  { to: '/moderation', label: 'Content review' },
+  { to: '/settlements', label: 'Settlement records' },
+  { to: '/coverage', label: 'Coverage' },
+  { to: '/support', label: 'Support' },
+];
+
+const ATTENTION_CATEGORIES = [
+  ['all', 'All'],
+  ['vendor_apps', 'Vendor applications'],
+  ['seller_apps', 'Seller applications'],
+  ['vendor_kyc', 'Vendor KYC / licences'],
+  ['bookings', 'Bookings'],
+  ['orders', 'Marketplace orders'],
+  ['support', 'Support cases'],
+  ['safety', 'Safety / moderation'],
+  ['notifications', 'Failed notifications'],
+];
+
 // Re-renders every minute so queues and metrics stay current while the page is open.
 function useTick(ms) {
   const [tick, setTick] = useState(0);
@@ -26,23 +48,156 @@ function useTick(ms) {
     const id = setInterval(() => document.visibilityState === 'visible' && setTick((t) => t + 1), ms);
     return () => clearInterval(id);
   }, [ms]);
-  return tick;
+  return [tick, () => setTick((t) => t + 1)];
 }
 
 export default function Overview() {
   const { can } = useSession();
   const [range, setRange] = useState('7d');
+  const [city, setCity] = useState('');
+  const [zone, setZone] = useState('');
   const [sort, setSort] = useState('sla');
-  const tick = useTick(REFRESH_MS);
+  const [attentionCat, setAttentionCat] = useState('all');
+  const [tick, refreshNow] = useTick(REFRESH_MS);
   const [confirm, dialog] = useConfirm();
 
-  const { data: m, error } = useApi('/admin/overview', { window: range, _: tick });
+  const { data: platform } = useApi('/admin/platform', {}, { enabled: can('analytics.read') });
+  const { data: zonesData } = useApi('/admin/zones', { limit: 100, citySlug: city || undefined }, { enabled: can('platform.configure') });
+  const { data: m, error } = useApi('/admin/overview', { window: range, city: city || undefined, zone: zone || undefined, _: tick });
   const { data: status } = useApi('/admin/system/status', { _: tick });
   const { data: ledger } = useApi('/admin/audit/verify', { recent: 500, _: tick }, { enabled: can('audit.read') });
-  const vendors = useApi('/admin/queues/vendor-applications', { sort, limit: 5, _: tick }, { enabled: can('vendors.read') });
+  const vendors = useApi('/admin/queues/vendor-applications', { sort, limit: 5, city: city || undefined, _: tick }, { enabled: can('vendors.read') });
   const safety = useApi('/admin/queues/safety', { limit: 3, _: tick }, { enabled: can('reports.manage') });
   const dogs = useApi('/admin/queues/community-dogs', { limit: 1, _: tick }, { enabled: can('content.moderate') });
   const adoptions = useApi('/admin/queues/adoption-audits', { limit: 1, _: tick }, { enabled: can('content.moderate') });
+
+  const paymentsData = useApi('/admin/payments', { limit: 50, _: tick }, { enabled: can('payments.read') });
+  const gstData = useApi('/admin/finance/reports/gst', { _: tick }, { enabled: can('finance.manage') });
+  const sellersQ = useApi('/admin/sellers', { status: 'pending', limit: 5, _: tick }, { enabled: can('vendors.read') });
+  const bookingsQ = useApi('/admin/bookings', { status: 'pending', limit: 5, _: tick }, { enabled: can('bookings.read') });
+  const ordersQ = useApi('/admin/shop/orders', { status: 'placed', limit: 5, _: tick }, { enabled: can('orders.read') });
+  const supportQ = useApi('/admin/support/tickets', { status: 'open', limit: 5, _: tick }, { enabled: can('support.manage') });
+  const notifQ = useApi('/admin/parity/notification-log', { status: 'failed', limit: 5, _: tick }, { enabled: can('analytics.read') });
+
+  const cities = platform?.cities ?? [];
+  const zones = zonesData?.items ?? [];
+
+  const financeSummary = useMemo(() => {
+    const items = paymentsData.data?.items ?? [];
+    const razorpayPaise =
+      m?.finance?.razorpayPaise ??
+      items.filter((p) => (p.gateway ?? p.provider ?? 'razorpay') !== 'direct' && p.status === 'paid').reduce((s, p) => s + (p.amountPaise ?? 0), 0);
+    const vendorDirectPaise =
+      m?.finance?.vendorDirectPaise ??
+      items.filter((p) => (p.gateway ?? p.provider) === 'direct' || p.method === 'cod' || p.method === 'cash').reduce((s, p) => s + (p.amountPaise ?? 0), 0);
+    const gstPaise =
+      m?.finance?.gstPaise ??
+      gstData.data?.totals?.totalGstPaise ??
+      ((gstData.data?.totals?.cgstPaise ?? 0) + (gstData.data?.totals?.sgstPaise ?? 0) + (gstData.data?.totals?.igstPaise ?? 0));
+    return {
+      razorpayPaise,
+      vendorDirectPaise,
+      gstPaise,
+      paidCount: items.filter((p) => p.status === 'paid').length,
+    };
+  }, [m, paymentsData.data, gstData.data]);
+
+  const attentionItems = useMemo(() => {
+    const out = [];
+    const cityMatch = (c) => !city || !c || c.toLowerCase().includes(city.toLowerCase());
+    for (const v of vendors.data?.items ?? []) {
+      if (!cityMatch(v.city)) continue;
+      out.push({
+        id: `va-${v._id}`,
+        cat: 'vendor_apps',
+        catLabel: 'Vendor applications',
+        title: v.businessName,
+        sub: `${v.locality ?? ''}${v.city ? `, ${v.city}` : ''}`,
+        status: v.overdue ? 'overdue' : 'pending',
+        to: `/vendors/${v._id}`,
+      });
+      if (v.licenseStatus && v.licenseStatus !== 'verified') {
+        out.push({
+          id: `kyc-${v._id}`,
+          cat: 'vendor_kyc',
+          catLabel: 'Vendor KYC / licences',
+          title: `${v.businessName} · ${v.licenseStatus.replaceAll('_', ' ')}`,
+          sub: v.categories?.join(', ') || 'Trade licence review',
+          status: v.licenseStatus === 'failed' ? 'critical' : 'pending_review',
+          to: `/vendors/${v._id}`,
+        });
+      }
+    }
+    for (const s of sellersQ.data?.items ?? []) {
+      out.push({
+        id: `sel-${s._id}`,
+        cat: 'seller_apps',
+        catLabel: 'Seller applications',
+        title: s.storeName ?? s.businessName ?? 'Seller onboarding',
+        sub: s.city ?? 'Marketplace seller',
+        status: s.status ?? 'pending',
+        to: `/sellers/${s._id}`,
+      });
+    }
+    for (const b of bookingsQ.data?.items ?? []) {
+      out.push({
+        id: `bk-${b._id}`,
+        cat: 'bookings',
+        catLabel: 'Bookings',
+        title: `${b.code ?? 'Booking'} · ${b.serviceSnapshot?.name ?? 'Service'}`,
+        sub: `${b.user?.name ?? 'Customer'} · ${b.vendor?.businessName ?? ''}`,
+        status: b.status ?? 'pending',
+        to: `/bookings/${b._id}`,
+      });
+    }
+    for (const o of ordersQ.data?.items ?? []) {
+      out.push({
+        id: `ord-${o._id}`,
+        cat: 'orders',
+        catLabel: 'Marketplace orders',
+        title: o.orderNumber ?? o.code ?? `Order ${String(o._id).slice(-6)}`,
+        sub: o.user?.name ?? o.shippingAddress?.city ?? 'Shop order',
+        status: o.status ?? 'placed',
+        to: `/shop/orders/${o._id}`,
+      });
+    }
+    for (const t of supportQ.data?.items ?? []) {
+      out.push({
+        id: `sup-${t._id}`,
+        cat: 'support',
+        catLabel: 'Support cases',
+        title: t.subject ?? t.code ?? 'Open ticket',
+        sub: t.user?.name ?? t.category ?? 'Customer support',
+        status: t.priority ?? t.status ?? 'open',
+        to: `/support/${t._id}`,
+      });
+    }
+    for (const r of safety.data?.items ?? []) {
+      out.push({
+        id: `saf-${r._id}`,
+        cat: 'safety',
+        catLabel: 'Safety / moderation',
+        title: `Case ${r.ref ?? ''} · ${r.reason ?? 'Report'}`.trim(),
+        sub: `Reported ${r.targetType?.replace('_', ' ') ?? 'item'}`,
+        status: r.severity === 'high' ? 'critical' : r.severity ?? 'open',
+        to: '/reports',
+      });
+    }
+    for (const nItem of notifQ.data?.items ?? []) {
+      out.push({
+        id: `not-${nItem._id ?? nItem.id}`,
+        cat: 'notifications',
+        catLabel: 'Failed notifications',
+        title: nItem.title ?? nItem.template ?? nItem.channel ?? 'Failed dispatch',
+        sub: nItem.recipient ?? nItem.error ?? 'Delivery retry needed',
+        status: 'failed',
+        to: '/notification-log',
+      });
+    }
+    return out;
+  }, [city, vendors.data, sellersQ.data, bookingsQ.data, ordersQ.data, supportQ.data, safety.data, notifQ.data]);
+
+  const visibleAttention = attentionCat === 'all' ? attentionItems : attentionItems.filter((i) => i.cat === attentionCat);
 
   const [exporting, setExporting] = useState(null);
   const exportDossier = async () => {
@@ -73,6 +228,37 @@ export default function Overview() {
         </div>
         <div className="row">
           <label className="row small muted" style={{ gap: 6 }}>
+            City
+            <select
+              aria-label="Filter by city"
+              value={city}
+              onChange={(e) => {
+                setCity(e.target.value);
+                setZone('');
+              }}
+            >
+              <option value="">All cities</option>
+              {cities.map((c) => (
+                <option key={c._id ?? c.slug} value={c.slug}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {can('platform.configure') && (
+            <label className="row small muted" style={{ gap: 6 }}>
+              Zone
+              <select aria-label="Filter by zone" value={zone} onChange={(e) => setZone(e.target.value)}>
+                <option value="">All zones</option>
+                {zones.map((z) => (
+                  <option key={z._id} value={z._id}>
+                    {z.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="row small muted" style={{ gap: 6 }}>
             Metrics window
             <select value={range} onChange={(e) => setRange(e.target.value)}>
               {WINDOWS.map(([k, label]) => (
@@ -82,6 +268,9 @@ export default function Overview() {
               ))}
             </select>
           </label>
+          <button type="button" onClick={refreshNow} title="Refresh dashboard">
+            <RefreshCw size={15} /> Refresh dashboard
+          </button>
           {can('audit.read') && (
             <button className="primary" onClick={exportDossier} disabled={exporting === 'busy'} title="All admin actions from the last 30 days as CSV, with ledger hashes">
               <Download size={16} /> {exporting === 'busy' ? 'Exporting…' : 'Export audit dossier'}
@@ -90,6 +279,14 @@ export default function Overview() {
         </div>
       </div>
       {exporting && exporting !== 'busy' && <div className="error">{exporting}</div>}
+
+      <nav className="ov-quick-nav" aria-label="Quick navigation">
+        {QUICK_NAV.map((q) => (
+          <Link key={q.to} to={q.to} className="ov-quick-pill">
+            {q.label} <ArrowRight size={13} />
+          </Link>
+        ))}
+      </nav>
 
       <div className="ov-banners">
         <div className="ov-banner good">
@@ -158,6 +355,8 @@ export default function Overview() {
             value={m?.bookingsToday.scheduled}
             foot={m && <span>{n(m.bookingsToday.inProgress)} in progress · {n(m.bookingsToday.completed)} done</span>}
           />
+          <Metric to="/shop/orders" label="Shop orders today" icon={CalendarClock} tone="teal" value={m?.shopOrdersToday?.placed} foot={m && <span>placed today</span>} />
+          <Metric to="/shop/returns" label="Shop returns today" icon={CalendarClock} tone="amber" value={m?.shopReturnsToday?.requested} foot={m && <span>requested today</span>} />
           <Metric
             to="/reports"
             label="Safety reports"
@@ -168,6 +367,103 @@ export default function Overview() {
             foot={m && (m.safety.high ? <span className="ov-crit">{n(m.safety.high)} high priority</span> : <span>None high priority</span>)}
           />
         </div>
+      </section>
+
+      <section aria-labelledby="finance-command">
+        <div className="ov-section-head">
+          <div>
+            <h2 id="finance-command" style={{ margin: 0 }}>Payment &amp; GST breakdown</h2>
+            <span className="small muted">Gateway vs vendor-direct collection and statutory tax summary</span>
+          </div>
+          <Link to="/finance-reports" className="small row" style={{ gap: 4 }}>
+            Finance reports <ArrowRight size={14} />
+          </Link>
+        </div>
+        <div className="ov-fin-grid">
+          <Link to="/payments" className="card ov-metric">
+            <div className="kpi-top">
+              <span className="kpi-label">Prototype Razorpay-coded payments</span>
+              <DuoIcon icon={CreditCard} tone="blue" size={34} />
+            </div>
+            <div className="kpi-value num">{formatRupees(financeSummary.razorpayPaise)}</div>
+            <div className="small muted">{n(financeSummary.paidCount)} settled gateway transactions</div>
+          </Link>
+          <Link to="/settlements" className="card ov-metric">
+            <div className="kpi-top">
+              <span className="kpi-label">Collected directly by Vendors</span>
+              <DuoIcon icon={Landmark} tone="teal" size={34} />
+            </div>
+            <div className="kpi-value num">{formatRupees(financeSummary.vendorDirectPaise)}</div>
+            <div className="small muted">Direct / COD collections outside escrow</div>
+          </Link>
+          <Link to="/finance-reports?report=gst" className="card ov-metric">
+            <div className="kpi-top">
+              <span className="kpi-label">Total GST collected</span>
+              <DuoIcon icon={ReceiptText} tone="violet" size={34} />
+            </div>
+            <div className="kpi-value num">{formatRupees(financeSummary.gstPaise)}</div>
+            <div className="small muted">CGST + SGST + IGST ledger total</div>
+          </Link>
+        </div>
+      </section>
+
+      <section aria-labelledby="needs-attention" className="card">
+        <div className="card-head">
+          <div>
+            <h2 id="needs-attention" style={{ margin: 0 }}>Needs attention</h2>
+            <div className="small muted">Unified triage across 9 operational categories ({n(visibleAttention.length)} shown)</div>
+          </div>
+          <span className="ov-chip">{n(attentionItems.length)} total</span>
+        </div>
+        <div className="ov-attention-pills" role="group" aria-label="Needs attention categories">
+          {ATTENTION_CATEGORIES.map(([key, label]) => {
+            const countInCat = key === 'all' ? attentionItems.length : attentionItems.filter((i) => i.cat === key).length;
+            return (
+              <button
+                key={key}
+                type="button"
+                className="ov-pill-btn"
+                aria-pressed={attentionCat === key}
+                onClick={() => setAttentionCat(key)}
+              >
+                {label} ({countInCat})
+              </button>
+            );
+          })}
+        </div>
+        {visibleAttention.length ? (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Item</th>
+                  <th>Status</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {visibleAttention.slice(0, 12).map((item) => (
+                  <tr key={item.id}>
+                    <td><span className="ov-chip">{item.catLabel}</span></td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{item.title}</div>
+                      {item.sub && <div className="small muted">{item.sub}</div>}
+                    </td>
+                    <td><Badge value={item.status} /></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <Link to={item.to} className="ov-btn">Open</Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty">
+            <BellOff size={16} /> No items in this attention category right now.
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="queues" className="stack" style={{ gap: 16 }}>

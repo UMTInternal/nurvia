@@ -20,9 +20,11 @@ const STATUS_TABS = [
 const NEXT = {
   placed: ['confirmed', 'Confirm'],
   confirmed: ['shipped', 'Mark shipped'],
+  packed: ['shipped', 'Mark shipped'],
+  ready_for_pickup: ['delivered', 'Mark delivered'],
   shipped: ['delivered', 'Mark delivered'],
 };
-const CANCELLABLE = ['placed', 'confirmed'];
+const CANCELLABLE = ['placed', 'confirmed', 'packed'];
 
 export default function Orders() {
   const [filters, setFilter] = useFilters();

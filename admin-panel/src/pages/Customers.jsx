@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { Badge, ErrorNote, Pager, Table, ago, formatDay, useApi } from '../ui.jsx';
 import { useFilters } from '../useFilters.js';
 
@@ -30,7 +31,7 @@ export default function Customers() {
           rows={data?.items}
           empty="No customers match these filters"
           columns={[
-            { label: 'Customer', render: (u) => <><strong>{u.name ?? '—'}</strong><div className="small muted">{u.phone ?? u.email ?? '—'}</div></> },
+            { label: 'Customer', render: (u) => <><Link to={`/customers/${u._id}`}><strong>{u.name ?? '—'}</strong></Link><div className="small muted">{u.phone ?? u.email ?? '—'}</div></> },
             { label: 'City', render: (u) => <>{u.city ?? '—'}{u.locality && <div className="small muted">{u.locality}</div>}</> },
             { label: 'Pets', num: true, render: (u) => u.petCount },
             { label: 'Bookings', num: true, render: (u) => u.bookingCount },
